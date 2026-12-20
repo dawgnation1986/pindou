@@ -102,15 +102,19 @@ function saveViewPrefs(prefs) {
   }
 }
 
-/** 侧栏「画布显示」面板的展开/收起状态（默认展开，记在本机） */
-const VIEW_PANEL_KEY = 'pindou_editor_view_panel_v1';
+/** 画布左上「画布显示」悬浮开关组的展开/收起状态（宽屏默认展开、窄屏默认收起，记在本机） */
+const VIEW_PANEL_KEY = 'pindou_editor_view_dock_v2';
 
 function loadViewPanelOpen() {
   try {
-    return localStorage.getItem(VIEW_PANEL_KEY) !== '0';
+    const raw = localStorage.getItem(VIEW_PANEL_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
   } catch (err) {
-    return true;
+    /* 忽略隐私模式 */
   }
+  // 手机等窄屏先收成小胶囊，点一下再展开，避免一进画室就挡住画布
+  return typeof window !== 'undefined' ? window.innerWidth > 860 : true;
 }
 
 function saveViewPanelOpen(open) {
@@ -666,6 +670,20 @@ export async function renderEditor(root, ctx, rawId, query) {
         <main class="ed-stage">
           <div class="ed-canvas-wrap" data-canvas-wrap data-tool="pencil">
             <canvas data-bead-canvas aria-label="拼豆画布：${esc(pattern.title)}"></canvas>
+            <div class="ed-view-dock" data-view-panel>
+              <button type="button" class="ed-view-dock-toggle" data-view-panel-toggle aria-expanded="true" aria-controls="ed-view-panel-body" title="画布显示开关：点这里展开 / 收起（图纸、色号、网格、标数、色序、高亮、预览成品）">
+                ${icon('sliders')}<span class="evd-label">画布显示</span><span class="evd-count" data-view-panel-state>0/7</span><span class="evd-caret" aria-hidden="true">${icon('chevronDown')}</span>
+              </button>
+              <div class="ed-view-toggles" id="ed-view-panel-body" role="group" aria-label="画布显示开关">
+                <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
+                <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
+                <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
+                <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
+                <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
+                <button type="button" data-view-toggle="highlight" title="高亮框选：把右边当前选中颜色的格子点亮并用边框框成一片，在浅色底稿上也能一眼看清（建议配合「色序」一起用）">${icon('frame')}<span>高亮</span></button>
+                <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
+              </div>
+            </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
             <div class="ed-activity" data-activity hidden></div>
             <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动填色 · 直线 L / 矩形 R / 圆形 C · 对称 M · 滚轮缩放 · 右键取下</div>
@@ -697,6 +715,7 @@ export async function renderEditor(root, ctx, rawId, query) {
             <div class="ed-fill-counter" data-fill-counter>
               <div class="efc-head">
                 <span class="efc-title">${icon('check')} 填色计数</span>
+                <span class="efc-color" data-fc-color><i data-fc-swatch></i><b data-fc-code>—</b></span>
                 <span class="efc-pct" data-fc-pct>0%</span>
               </div>
               <div class="efc-stats">
@@ -704,24 +723,8 @@ export async function renderEditor(root, ctx, rawId, query) {
                 <div class="efc-stat is-todo"><small>未填</small><b><span data-fc-unfilled>0</span><em>颗</em></b></div>
                 <div class="efc-stat is-total"><small>总计</small><b><span data-fc-total>0</span><em>颗</em></b></div>
               </div>
-              <div class="efc-bar" role="progressbar" aria-label="填色进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-fc-bar><i data-fc-bar-fill></i></div>
-              <p class="efc-note" data-fc-note>图纸还没有上色</p>
-            </div>
-            <div class="ed-view-panel" data-view-panel>
-              <button type="button" class="ed-view-panel-head" data-view-panel-toggle aria-expanded="true" aria-controls="ed-view-panel-body">
-                <span class="evp-title">${icon('sliders')} 画布显示</span>
-                <span class="evp-state" data-view-panel-state></span>
-                <span class="evp-caret" aria-hidden="true">${icon('chevronDown')}</span>
-              </button>
-              <div class="ed-view-toggles" id="ed-view-panel-body" role="group" aria-label="画布显示开关">
-                <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
-                <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
-                <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
-                <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
-                <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
-                <button type="button" data-view-toggle="highlight" title="高亮框选：把右边当前选中颜色的格子点亮并用边框框成一片，在浅色底稿上也能一眼看清（建议配合「色序」一起用）">${icon('frame')}<span>高亮</span></button>
-                <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
-              </div>
+              <div class="efc-bar" role="progressbar" aria-label="当前颜色填色进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-fc-bar><i data-fc-bar-fill></i></div>
+              <p class="efc-note" data-fc-note>选一个颜色，这里只统计它的已填 / 未填</p>
             </div>
             <div class="ed-palette-search" role="search">${icon('search')}<input type="search" data-palette-search placeholder="搜色号 / 色名 / 色系，如 H2、云朵白" maxlength="16" aria-label="搜索色号或颜色名" autocomplete="off"><button type="button" class="ed-search-clear" data-palette-clear hidden aria-label="清空搜索">${icon('x')}</button></div>
             <div class="ed-palette-meta" data-palette-meta></div>
@@ -790,6 +793,8 @@ export async function renderEditor(root, ctx, rawId, query) {
   const progressText = $('[data-progress-text]', $root);
   const fillCounterEl = $('[data-fill-counter]', $root);
   const fcPct = $('[data-fc-pct]', $root);
+  const fcSwatch = $('[data-fc-swatch]', $root);
+  const fcCode = $('[data-fc-code]', $root);
   const fcFilled = $('[data-fc-filled]', $root);
   const fcUnfilled = $('[data-fc-unfilled]', $root);
   const fcTotal = $('[data-fc-total]', $root);
@@ -1929,6 +1934,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     const c = palette[tool.color];
     if (!c) {
       currentColorEl.innerHTML = '';
+      updateFillCounter();
       return;
     }
     const totalCount = countsMap.get(tool.color) || 0;
@@ -1936,6 +1942,8 @@ export async function renderEditor(root, ctx, rawId, query) {
     const left = Math.max(0, totalCount - doneCount);
     let countText = '暂未使用';
     if (totalCount) countText = left ? `待填 ${fmtNum(left)} / ${fmtNum(totalCount)}` : `已填完 ${fmtNum(totalCount)}`;
+    // 下方「填色计数」跟着当前颜色走：换颜色就只统计新颜色的已填 / 未填
+    updateFillCounter();
     currentColorEl.innerHTML = `
       <span class="cc-swatch" style="background:${c.hex}"></span>
       <div class="cc-text"><small>当前颜色</small><b>${esc(c.code)} · ${esc(c.series_name)}</b></div>
@@ -2023,37 +2031,36 @@ export async function renderEditor(root, ctx, rawId, query) {
         ? `填色进度 ${pct}%：${done ? '整张图纸已经填完啦' : `还差 ${fmtNum(beads - placedCount)} 格没填`}`
         : '图纸还没上色，先从色板挑一个颜色吧';
     }
-    updateFillCounter();
   }
 
-  /** 侧栏「填色计数」：单独一块展示已填 / 未填 / 总计颗数、进度条与已填色数 */
+  /** 「填色计数」卡片：只统计当前选中颜色（比如选了 A2 就只显示 A2 已填 / 未填 / 总计与进度） */
   function updateFillCounter() {
     if (!fillCounterEl) return;
-    const totalBeads = statsSnapshot.beads;
-    const filled = Math.min(placedCount, totalBeads);
-    const unfilled = Math.max(0, totalBeads - filled);
-    const pct = totalBeads > 0 ? Math.min(100, Math.round((filled / totalBeads) * 100)) : 0;
+    const col = palette[tool.color];
+    if (fcSwatch) fcSwatch.style.background = col ? col.hex : 'transparent';
+    if (fcCode) fcCode.textContent = col ? col.code : '—';
+    const totalCount = col ? countsMap.get(tool.color) || 0 : 0;
+    const filled = Math.min(totalCount, col ? placedByColor.get(tool.color) || 0 : 0);
+    const unfilled = Math.max(0, totalCount - filled);
+    const pct = totalCount > 0 ? Math.min(100, Math.round((filled / totalCount) * 100)) : 0;
     if (fcFilled) fcFilled.textContent = fmtNum(filled);
     if (fcUnfilled) fcUnfilled.textContent = fmtNum(unfilled);
-    if (fcTotal) fcTotal.textContent = fmtNum(totalBeads);
+    if (fcTotal) fcTotal.textContent = fmtNum(totalCount);
     if (fcPct) fcPct.textContent = `${pct}%`;
     if (fcBarFill) fcBarFill.style.width = `${pct}%`;
     if (fcBar) {
       fcBar.setAttribute('aria-valuenow', String(pct));
-      fcBar.title = totalBeads > 0 ? `已填 ${fmtNum(filled)} 颗，未填 ${fmtNum(unfilled)} 颗` : '还没有可填的格子';
+      fcBar.title = col
+        ? (totalCount > 0 ? `${col.code}：已填 ${fmtNum(filled)} 颗，未填 ${fmtNum(unfilled)} 颗` : `${col.code} 这张图纸没用到`)
+        : '先选一个颜色';
     }
-    let doneColors = 0;
-    for (const c of usageCounts) {
-      const done = Math.min(c.count, placedByColor.get(c.index) || 0);
-      if (done > 0) doneColors++;
-    }
-    const colorCount = usageCounts.length;
-    const allDone = totalBeads > 0 && filled >= totalBeads;
+    const allDone = totalCount > 0 && filled >= totalCount;
     fillCounterEl.classList.toggle('is-done', allDone);
     if (fcNote) {
-      if (!totalBeads) fcNote.textContent = '图纸还没有上色，先挑个颜色开始吧';
-      else if (allDone) fcNote.textContent = `全部填完啦 · ${fmtNum(colorCount)} 个颜色都填好了`;
-      else fcNote.textContent = `已填 ${fmtNum(doneColors)} / ${fmtNum(colorCount)} 色 · 未填的格子在图纸上是半透明色块`;
+      if (!col) fcNote.textContent = '先选一个颜色，这里只统计它的已填 / 未填';
+      else if (!totalCount) fcNote.textContent = `${col.code} · ${col.series_name} 这张图纸没用到这个颜色`;
+      else if (allDone) fcNote.textContent = `${col.code} · ${col.series_name} 已经填完啦`;
+      else fcNote.textContent = `${col.code} · ${col.series_name}：已填 ${fmtNum(filled)} 颗，还差 ${fmtNum(unfilled)} 颗`;
     }
   }
 
@@ -4378,7 +4385,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     btn.addEventListener('click', () => setSideTab(btn.dataset.sideTab));
   });
 
-  /* 画布显示开关：图纸引导层 / 色号 / 网格 / 标数 / 色序 / 高亮 / 成品预览（可切换，记在本机；面板在侧栏「当前颜色」下面，可展开收起） */
+  /* 画布显示开关：图纸引导层 / 色号 / 网格 / 标数 / 色序 / 高亮 / 成品预览（浮在画布左上空白处，可折叠成小胶囊，记在本机） */
   const VIEW_TOGGLE_KEYS = ['guide', 'codes', 'grid', 'numbers', 'colorNumbers', 'highlight', 'preview'];
 
   function applyViewToggleUI() {
@@ -4392,10 +4399,15 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (panel) {
       const onCount = VIEW_TOGGLE_KEYS.filter((k) => !!viewPrefs[k]).length;
       const stateEl = $('[data-view-panel-state]', panel);
-      if (stateEl) stateEl.textContent = `已开 ${onCount}/${VIEW_TOGGLE_KEYS.length}`;
+      if (stateEl) stateEl.textContent = `${onCount}/${VIEW_TOGGLE_KEYS.length}`;
       panel.classList.toggle('is-collapsed', !viewPanelOpen);
       const head = $('[data-view-panel-toggle]', panel);
-      if (head) head.setAttribute('aria-expanded', viewPanelOpen ? 'true' : 'false');
+      if (head) {
+        head.setAttribute('aria-expanded', viewPanelOpen ? 'true' : 'false');
+        head.title = viewPanelOpen
+          ? '点这里收起画布显示开关（图纸、色号、网格、标数、色序、高亮、预览成品）'
+          : `展开画布显示开关（当前已开 ${onCount}/${VIEW_TOGGLE_KEYS.length} 项）`;
+      }
       const body = $('[data-view-panel-body]', panel);
       if (body) body.hidden = !viewPanelOpen;
     }
@@ -4430,7 +4442,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     btn.addEventListener('click', () => toggleView(btn.dataset.viewToggle));
   });
 
-  // 侧栏「画布显示」面板：点标题展开 / 收起
+  // 画布左上「画布显示」悬浮开关组：点胶囊展开 / 收起
   $('[data-view-panel-toggle]', $root)?.addEventListener('click', () => {
     viewPanelOpen = !viewPanelOpen;
     saveViewPanelOpen(viewPanelOpen);
