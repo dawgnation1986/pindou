@@ -1,0 +1,251 @@
+# 豆纸铺 · 交接文档（HANDOVER）
+
+> 交接对象：后续维护者 / 运维。原理细节见 `docs/TECHNICAL.md`，本文聚焦「现在是什么状态、怎么用、坏了怎么修、还有哪些坑」。
+> 最近更新：第六轮迭代收尾（2026-12-19）：一键填满（作弊存档式永久标记「作弊补全」）+ 拼豆闪卡导出（自包含 HTML 收藏卡 / 1080×1512 PNG 闪卡）。
+
+---
+
+## 1. 当前状态一览
+
+| 项目 | 状态 |
+| --- | --- |
+| 正式站点 | `http://127.0.0.1:8188`（PHP 内置服务器，`public/router.php`），进程正在运行 |
+| 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`），已运行；本轮未改 `collab-server.php`，无需重启 |
+| 数据目录 | `D:\Pdou\storage`（`pindou.sqlite`、`secret.key`、`installed.lock`、`users\{id}\...`、`logs\`、`sessions\`、`tmp\`） |
+| 是否已安装 | 是（`installed.lock` 存在；`/api/config` 返回 `installed:true`） |
+| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；`patterns` 15 张、`auto_filled=1` 的 0 张。本轮全部测试在隔离库完成，未写入正式库（`patterns` 已自动补 `auto_filled/auto_fill_at` 列，均为默认 0） |
+| 临时测试产物 | 已清理：隔离实例（Web 8198 / WS 8098）、无头 Chrome（9333）、`storage/tmp-e2e`、`storage/tmp-chrome` 已删除；`storage/tmp` 为空。隔离服务与无头 Chrome 进程/端口已确认关闭 |
+| 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块（新增 `card.js`）通过 |
+| 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
+
+**本轮（第六轮）新增/修复摘要**
+
+1. **一键填满（作弊存档式标记）**：`patterns` 新增 `auto_filled`、`auto_fill_at` 列（`Db::migrate()` 自动补）；`PatternService::autoFill()` 提供两种模式——`color`（统一颜色填满所有空格）与 `nearest`（从已有有色格多源 BFS 就近扩散）；首次使用时写 `auto_filled=1` 与首次时间戳并广播系统消息，此后**永久保留**，继续手绘、擦除、撤销都不会清除；`duplicate()` / `fork()` 通过 `inheritCheatFlag()` 让副本继承标记与原始 `auto_fill_at`（`inheritCheatFlag()` 仅在源 `auto_filled=1` 时回写 `auto_filled=1, auto_fill_at=?`）。接口 `POST /api/patterns/{id}/auto-fill`，返回 `{filled, mode, color, revision, beads, colors_count, auto_filled:true, auto_fill_at, updated_at, cells}`；空画布 / 已填满 / 颜色缺失 / 冻结 / 封禁分别返回明确的 4xx 错误码（`empty_canvas` / `already_full` / 400 / `frozen` / `kicked`）。
+2. **实时同步与轮询降级**：`autoFill()` 在 `BEGIN IMMEDIATE` 事务内落库（`cells`、`revision`、`beads`、`colors_count`、`auto_filled`、首次 `auto_fill_at`），写 `pattern_ops`（仅记被填格），经 `Realtime::publish('pattern:'.$id, ['type'=>'reset', ...])` 广播给房间内所有人；`collab.js` 新增 `reset` 消息分发与 `getOps()` 三个分支附带 `auto_filled/auto_fill_at`，WS 离线时轮询也能同步徽标；`editor.js` 的 `applyMeta()` 处理 `auto_filled/auto_fill_at`，他人操作时弹活动气泡与 toast「XX 使用了「一键填满」…」。
+3. **画室 / 豆仓 / 详情页的作弊标识**：画室标题下方的红色虚线胶囊 `.ed-cheat-chip`「作弊补全 · 成就已锁定」（`title` 含首次时间）、顶栏新增 `一键填满` 按钮（已填满 / 只读 / 冻结 / 非成员自动禁用，作弊后按钮变红 `is-cheat`）；弹窗 `.modal-autofill` 含 272 色色板、模式切换与红色警告（说明一旦使用将永久锁定纯手工成就）；豆仓卡片 `.badge.is-cheat`「作弊补全」；详情页标题下 `.cheat-stamp.is-cheat`「作弊补全 · 成就已锁定」或 `.cheat-stamp.is-clean`「纯手工制作」（供纯手工作品展示成就印章）。
+4. **撤销模型接入**：`settlePendingBeforeFill()` 先刷新并等待待保存 ops 清空，`applyAutoFillResult(res, before, self)` 用请求前快照与返回的 `cells` 逐格比较生成一条可撤销步骤（摘要「一键填满 · 补全 N 格（作弊补全）」）压入步骤面板；撤销/删除此步只还原格子，不清除作弊标记。`flush()` 升级为**每批 ≤6000 条顺序提交**（应对大图 8,400 格撤销的 `applyOps` 单请求上限；同一批重试复用同 `op_id`，400/401/403/422 不重试；每批成功即从 `pending` 移除并更新 `rev/beads/cover`）。
+5. **拼豆闪卡导出（`card.js` 新模块）**：`openFlashcardExport(pattern)` 弹窗（`.modal-card-export` / `.export-dialog.fc-export`）可选两种格式——**自包含 HTML 收藏卡**（`buildFlashcardHtml()`：内联全部 CSS/JS/画面 `data:image/png;base64`，离线双击即可打开，含深棕星点背景、纸面圆角卡、镭射渐变 `foilSweep`、`.foil` 混合、随鼠标 3D 倾斜 `--rx/--ry`、`prefers-reduced-motion` 降级与 `@media print`）；**PNG 闪卡**（`drawCardPng()`：固定 1080×1512，Canvas 手绘卡面、点阵、编号 `NO.xxxx`、等比画面、标题与简介省略、四格统计、作者头像/昵称/时间、旋转印章、底部标语）。作弊图纸盖红章「作弊补全 · CHEAT SAVE / 成就已锁定」，纯手工图纸盖金印「手工制作 · HANDMADE / 已达成」；下载文件名 `{标题}_闪卡.html` / `{标题}_闪卡.png`。详情页操作区新增「导出闪卡」按钮（`[data-export-card]`）。
+6. **样式**：`enhance.css` 末尾追加第六轮段（`.ed-cheat-chip`、`.ed-fill-btn.is-cheat`、`.modal-autofill` 及色点网格/警告盒、`.fc-export .fc-note`、`.cheat-stamp`、`.badge.is-cheat`、夜间隔离与 `<=640px` 适配）。
+7. **验证**：隔离实例（8198 / 8098）+ 无头 Chrome CDP：接口回归 18/18 通过（新建未标记 → 统一色填满并标记 → `already_full` → 擦除后标记保留 → ops 带 flag → duplicate/fork 继承且时间一致 → 空图 `nearest` 422 → 缺色/非法色 400 → 就近扩散填满）；无头 Chrome 端到端 67 PASS / 1 项为断言字符串格式差异（`fmtNum(8400)` 输出 `8,400`，界面正确，非缺陷），全部页面控制台 0 报错，覆盖入口/弹窗 272 色/填满/徽标/步骤撤销/HTML 与 PNG 闪卡下载并离线打开验证/豆仓徽标/详情页印章与按钮/双人协作 `reset` 同步/100×100 大图 8,400 格填满后撤销分批保存/手机 390×844 弹窗在屏内。全量 `php -l` 26 与 17 个 JS `node --check` 通过。正式 8188（PID 20804）与 8081（PID 25560）全程未停、本轮未改 `collab-server.php`。
+
+**第五轮新增/修复摘要**
+
+1. **极致清晰 PRO 真正提分辨率**：`create.js` 新增 `effDims()`，`clarity=3` 时自动把目标尺寸放大到约 2 倍（`PRO_MAX_DIM=256` 长边上限，如 116×73 → 232×146，豆子约 4 倍）；`pixel.js` PRO 下采样率 `K = clamp(ceil(1600/max(w,h)),2,12)`（原 1100），锐化系数改为 `0.38`（保边轻锐化，不再勾轮廓）；`PatternService::create()` 允许尺寸上限 `max(站点 max_dimension, 256)`。警告确认弹窗文案改为说明 4 倍豆子 / 256 格上限 / 耗时开销，确认后立刻切 PRO 预览，可随时切回。实测 1920×1212 原图：清晰档 8,468 颗、MAE 9.57；PRO 33,872 颗、MAE 5.18 / RMSE 10.97（误差约减半），保存后 `w=232,h=146,beads=33872` 正常入画室。
+2. **小格子颜色保真**：`drawPatternCell` 的 `bead` 样式在 `cell < 9.5px` 时直接铺满豆子本色（此前 5px 格里深色描边占 66% 面积，整图压暗约 20% 发灰，导致预览/导出 PNG 看起来不像原图）；`>= 9.5px` 保留豆子造型但加大色面（`r - max(1, cell*0.06)`）。创建页 PRO 预览、9px 导出 PNG 立即变亮变准。
+3. **豆仓协作徽标动态化**：新增 `room_presence` 表 + `PRESENCE_TTL=35` 秒心跳；`PatternService` 新增 `heartbeatPresence / leavePresence / liveStatus / livePresenceCounts`，`summary()` 增加 `live_total / live_others`，新增 `GET /api/patterns/live` 与 `POST /api/patterns/{id}/presence`、`presence-leave` 路由；`editor.js` 进房即每 12 秒心跳、离页 `keepalive` 注销；`studio.js` 的 `collabBadge()` 按 `collab_enabled / collab_frozen / live_others` 输出三态（「可协作」→ 有他人「正在多人协作」→ 冻结「正在多人协作冻结中」），每 6 秒轮询 `/api/patterns/live` 自动刷新（后台标签页暂停）；`enhance.css` 加脉冲圆点与冻结虚线框样式。被请出者心跳 403 `kicked` 且立刻不计在线；关闭协作 / 关闭房间 / 请出 / 删图纸都会清理对应 presence。
+
+**第四轮新增/修复摘要**
+
+1. **请求安全**：`Api::assertSameOrigin()` 写接口同源校验（`X-Pindou-Api: 1` 或同源 Origin，否则 403 `csrf_check` / `bad_origin`），`api.js` 与 `editor.js` 离页补交统一带头。
+2. **限流**：新增 `RateLimiter`（`rate_limits` 固定窗口）：注册 6/小时/IP；登录失败 6 次/10 分钟（IP+账号锁定）与 30 次/10 分钟/IP；画室 ops 600/分钟/IP；聊天 45/分钟；超限 429 + `Retry-After`；登录失败写审计 `login.fail`。
+3. **账号封禁与封禁列表**：后台用户管理可封禁（1/3/7/30/90 天或永久 + 原因，立即清会话）、解封；新增「封禁列表」页签；`Auth` 登录/鉴权返回 `banned` 并到期自动解封；管理员不可封自己。
+4. **发布管理（公告）**：新增 `NoticeService` + `announcements` 表与后台「发布管理」页签（新建/编辑/置顶/启用停用/删除、4 种语气）；前台顶栏按多条公告展示（置顶优先最多 5 条、单条关闭、多条可打开列表弹窗），保存后当前页面同步刷新。
+5. **画室成员封禁升级**：请出支持 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天 / 7 天 / 永久 + 原因；成员管理弹窗内与独立弹窗均可查看「封禁列表」并随时解除；被解除者即时恢复可编辑；`ops`、聊天、实时票据三处均拦截被封禁者。
+6. **主人离开流程重做**：三段式弹窗——① 离开方式（退出画室界面 / 不退出界面·暂离）② 画室策略（允许继续编辑 / 冻结画室 / 关闭房间）③ 伙伴通知（聊天室系统消息 / 强制阅读弹窗 / 不额外通知）+ 可选留言；点确认前不改变任何状态；暂离后顶栏显示「主人暂时走开了」，主人可「回到画室」一键恢复；强制阅读弹窗同一公告只弹一次。
+7. **极致清晰模式（第五轮已重做为 PRO 2× 超采样，见上）**：创建页清晰度新增第 4 档「极致清晰」（第四轮为锐化系数 1.75，轮廓勾边加强，线稿/大图专用），切换前弹风险警告确认，确认后才生效。
+8. **好友页改版**：顶部三块可点击统计卡（好友/待处理/我发出的）+ 两栏布局（好友卡片网格 + 收到的申请 / 我发出的申请），搜索时展示结果列表；手机单列。
+9. **全站手机端适配**：新增 `public/assets/css/enhance.css` 增量层，覆盖顶栏汉堡菜单与次要入口收纳、好友页、后台横向页签与弹窗、创建页、画室工具栏横滚与视口高度、离开/成员管理/封禁列表/强制阅读弹窗的「固定头底 + 内容滚动」、触屏 hover 处理与禁止横向溢出。
+10. **toast 治理**：`toast()` 按类型+文案去重并最多同时 3 条，避免堆叠遮挡。
+11. **验证**：全新隔离库接口回归 **76/76** 通过；桌面 + 手机截图走查（后台各新页、公告、好友页、画室、离开弹窗、强制阅读弹窗、极致清晰警告等）控制台 0 报错；选择器修复后重新截图确认手机离开弹窗底部按钮可见。
+
+---
+
+## 2. 快速开始
+
+```bat
+:: 启动（Web + 实时协作，并打开浏览器）
+D:\Pdou\start.bat
+:: 停止
+D:\Pdou\stop.bat
+```
+
+- 单独启动：`bin\start-web.bat`（8188）、`bin\start-collab.bat`（8081）。
+- 改端口：`config.php` 的 `port` / `ws_port`（或环境变量 `PINDOU_PORT` / `PINDOU_WS_PORT`）；页面里的硬编码地址仅出现在启动脚本的提示文字与 URL 推导，实际端口以 `/api/config` 的 `ws_url` 为准。
+- PHP 路径固定为 `D:\phpstudy\phpstudy_pro\Extensions\php\php8.2.9nts\php.exe`（各 `.bat` 与本文以它为准）。
+- 首次部署到空目录：启动后访问任意页面都会被带到 `/install`，按向导填站点名、管理员账号密码，可选勾选演示数据；完成后直接登录并进入 `/admin`。
+
+---
+
+## 3. 功能入口对照
+
+| 功能 | 前端路由 | 主要模块 | 主要接口 |
+| --- | --- | --- | --- |
+| 安装向导 | `/install` | `install.js` | `GET /api/install/status`、`POST /api/install/run` |
+| 首页 | `/` | `home.js` | `GET /api/home` |
+| 照片变图纸 | `/create` | `create.js` + `pixel.js` | `POST /api/uploads`、`POST /api/patterns` |
+| 创作广场 / 图纸详情 | `/explore`、`/pattern/:id` | `explore.js` | `GET /api/explore`、`GET /api/patterns/:id`、`like/fork/duplicate/publish`；详情页「导出闪卡」走前端 `card.js`（`GET /api/patterns/:id` 已有 `cells`） |
+| 我的豆仓 | `/studio` | `studio.js` | `GET /api/patterns`、`PUT /api/me`、`POST/DELETE /api/me/avatar`、`PUT /api/me/appearance`、`PUT /api/me/password` |
+| 画室编辑 | `/studio/:id` | `editor.js` + `collab.js` | `ops`、`auto-fill`（一键填满）、`messages`、`chat`、`realtime-ticket`、`PATCH /patterns/:id`、`collab`、`room-password`、`room-unlock`、`freeze`、`leave`、`room-return`、`room-mute`、`room-kick`、`room-bans`、`room-unban`、`publish`、`unpublish` |
+| 好友与申请 | `/friends` | `social.js` | `GET /api/users/search`、`GET /api/friends`、`POST /api/friends/request`、`/accept`、`/reject`、`DELETE /api/friends/:id` |
+| 私聊 | `/messages`（可带 `?peer=用户id`） | `social.js` | `GET /api/messages/conversations`、`GET/POST /api/messages/:peer`、`POST /api/messages/:peer/share` |
+| 通知 | 顶栏铃铛（不占路由） | `ui.js` | `GET /api/notifications`、`POST /api/notifications/read`、`GET /api/social/summary` |
+| 用户主页 | `/u/:id` | `social.js` | `GET /api/users/:id` |
+| 管理员后台 | `/admin`（8 页签：概览 / 用户 / 封禁列表 / 图纸 / 发布管理 / 存储 / 站点设置 / 日志） | `admin.js` | `/api/admin/overview|users|users/:id/ban|users/:id/unban|bans|announcements|announcements/:id|patterns|storage|maintenance|settings|logs` |
+| 站点公告 | 顶栏公告条 / 公告列表弹窗（所有页面） | `ui.js` | `GET /api/config`（返回 `announcements`） |
+
+**房间权限速查**
+
+| 谁能做什么 | 主人 | 持邀请链接的访客 | 只看公开图纸的观众 |
+| --- | --- | --- | --- |
+| 查看图纸 / 聊天记录 | ✅ | ✅（房间有密码时需先解锁） | ✅ |
+| 涂改（ops）/ 实时票据 / 发聊天 | ✅ | ✅（被禁言可涂不能聊；被封禁期间 ops / 聊天 / 新票据全部拒绝） | ❌ |
+| 一键填满（`auto-fill`） | ✅ | ✅（被封禁 403 `kicked` / 冻结 403 `frozen` / 只读组态拒绝） | ❌ |
+| 改标题 / 切样式 / 发布 / 开关协作 / 设房间密码 / 冻结 / 禁言 / 请出 / 封禁列表与解除 / 离开与返回 | ✅ | ❌（403） | ❌ |
+| 账号封禁 / 解封 / 发布公告 | 管理员后台 | ❌ | ❌ |
+| 导出拼豆闪卡（HTML / PNG） | ✅ | ✅（画室右上「导出」菜单；详情页「导出闪卡」对所有能看图纸的人开放） | ✅（仅详情页按钮） |
+
+**一键填满与拼豆闪卡速查（第六轮）**
+
+| 项 | 说明 |
+| --- | --- |
+| 画室入口 | 顶栏「一键填满」按钮（已填满 / 只读 / 非可编辑时自动禁用；用过之后变红 `is-cheat`）；标题下红色胶囊「作弊补全 · 成就已锁定」显示并带首次时间提示 |
+| 弹窗内容 | 模式二选一：`统一颜色填满`（从 272 色色板选一色填满所有空格）/ `就近扩散`（已有有色格多源 BFS，只填空格）；红色警告说明永久锁定；`already_full` / `empty_canvas` / 缺色 / `frozen` / `kicked` 均给明确 toast |
+| 是否永久 | 是。`patterns.auto_filled=1` 与首次 `auto_fill_at` 落库，之后手绘、擦除、撤销、复制、复刻都不会清除；没有「取消标记」接口（设计如此） |
+| 跨页面标识 | 豆仓卡片 `.badge.is-cheat`「作弊补全」；详情页 `.cheat-stamp.is-cheat`（红章）/ `.cheat-stamp.is-clean`（手工金印）；闪卡红章 / 金印按 `pattern.auto_filled` 区分 |
+| 闪卡导出位置 | 画室「导出」菜单 →「导出拼豆闪卡…」（`[data-export-flashcard]`）；图纸详情操作区「导出闪卡」（`[data-export-card]`）→ 同一弹窗 `.modal-card-export`（`[data-fc-kind="html"]` / `"image"`、`[data-fc-go]`、`[data-fc-cancel]`） |
+| 下载文件名 | `{标题}_闪卡.html`（自包含，约 60–130KB，随图纸尺寸增长）/ `{标题}_闪卡.png`（1080×1512，约 1.2MB） |
+
+---
+
+## 4. 日常运维
+
+### 4.1 备份与恢复
+
+- 备份：停掉两个进程后整目录复制 `D:\Pdou\storage`（至少包含 `pindou.sqlite`、`-wal`、`-shm`、`secret.key`、`installed.lock`、`users\`）。在线热备可先执行一次 `PRAGMA wal_checkpoint(TRUNCATE);` 再复制。
+- 恢复：覆盖回 `storage` 后启动即可。**`secret.key` 必须与数据库一起备份**，否则所有登录会话、房间票据失效（用户重新登录、访客重新输房间密码），但数据不丢。
+- 单张图纸的备份：`patterns.cells`（JSON 数组，`-1` 为空）与 `storage/users/{owner}/covers/{cover_name}.png` 即可还原外观。
+
+### 4.2 重置管理员密码 / 忘记密码
+
+- 若仍有管理员能登录：后台「用户管理」里对该用户直接重置密码。
+- 若唯一管理员忘了密码：用 PHP 改库即可（把 `新密码123` 换成自己的强密码；建议在 UTF-8 终端或写成临时 `.php` 文件执行）：
+  ```bat
+  D:\phpstudy\phpstudy_pro\Extensions\php\php8.2.9nts\php.exe -r "$p=new PDO('sqlite:D:/Pdou/storage/pindou.sqlite');$s=$p->prepare('UPDATE users SET password_hash=? WHERE username=?');$s->execute([password_hash('新密码123',PASSWORD_DEFAULT),'demo']);"
+  ```
+  然后到网站重新登录（旧会话可在后台「存储空间 → 维护清理」里清掉，或删除 `sessions` 表对应行）。
+
+### 4.3 常用维护
+
+- 清临时文件 / 过期会话：后台「存储空间 → 维护工具」一键清理（删除过期 `sessions` 与 2 小时前 `storage/tmp` 文件）；也可手工清空 `storage/tmp`（不要删 `storage` 本身）。
+- 释放磁盘：先看后台「存储空间」里用户占用排行，再决定在「用户管理」里降配额或删除用户（会连带删除其图纸、封面、头像、原图与目录，不可恢复）。
+- 重启实时服务：改过 `bin/collab-server.php` 后必须重启；`stop.bat` 会一并停掉 Web 与 collab，`start.bat` 拉起两者。只重启 collab 也可在任务管理器结束 `collab-server.php` 进程后再跑 `bin\start-collab.bat`。
+- 查看日志：`storage/logs/collab.log`（实时服务输出，启动脚本重定向）、Web 日志在 `bin\start-web.bat` 里被追加到 `storage/logs/web.log`；PHP 业务错误同时进 `error_log`（内置服务器默认输出到 stderr 即 web.log）。后台「操作日志」是审计日志，不是错误日志。
+
+### 4.4 升级与迁移注意
+
+- 代码可以直接覆盖（`src/`、`public/`、`config.php`、`bin/`、`docs/`）；数据库结构通过 `Db::migrate()` 在首次请求时自动补表 / 补列（第六轮新增 `patterns.auto_filled INTEGER NOT NULL DEFAULT 0`、`patterns.auto_fill_at INTEGER NOT NULL DEFAULT 0`，经 `ensureColumn()` 增量添加；此前已有 `owner_away`、`owner_away_at`、`users.ban_reason`、`users.banned_until`、`room_controls.actor_name`、`room_controls.reason` 等列与 `announcements`、`room_notices`、`rate_limits`、`room_presence` 四张新表，加上 `cell_style`、`room_password_hash`、`collab_frozen`、`sender_avatar` 与社交表），无需手工 SQL。老图纸首次迁移后 `auto_filled=0`，会自然显示为「纯手工」——如果老数据里其实用过类似补全，只能人工核对，属预期。
+- 已有老数据库（无 `installed.lock` 且有用户）首次访问会自动补写锁并保留数据；**不要**把旧版本的全新空库（0 用户、无锁）误当成已安装，它会进入安装向导。
+- 升级 `bin/collab-server.php` 后记得重启实时服务，否则在线成员/头像字段等新能力在 WS 层不生效（前端会退回轮询，功能仍可用）。第五、六轮均未修改 `collab-server.php`，正式 8081 无需重启。
+- 搬服务器：改 `config.php` 的 `storage`（或设 `PINDOU_STORAGE`）与端口 / `PINDOU_WS_URL`，复制 `storage` 整个目录；PHP 版本 ≥ 8.0 且启用 `pdo_sqlite`、`gd`、`mbstring`。
+
+---
+
+## 5. 故障排查
+
+| 现象 | 可能原因 | 处理 |
+| --- | --- | --- |
+| 所有接口 503 `not_installed` | 全新库尚未安装，或 `storage/installed.lock` 被误删且 users 为空 | 打开 `/install` 完成向导 |
+| 页面正常但所有人登录态丢失 | `secret.key` 或 `sessions` 表被清，或备份恢复时漏了 `secret.key` | 重新登录即可，不影响数据 |
+| 画室不同步、右上角一直「轮询中」 | `bin/collab-server.php` 没启动 / 8081 端口被占 / 改代码后没重启 | 看 `storage/logs/collab.log`、确认 8081 监听；轮询降级下功能仍可用（1.4s 延迟） |
+| 画室访客提示「这间画室设置了房间密码…」但密码是对的 | 旧版本曾出现解锁弹窗先关后结算的 bug（本轮已修）；如果复现请确认浏览器未缓存旧 `editor.js`（强刷） | 强刷页面；检查 `editor.js` 中 `askRoomPassword` 提交分支是否先 `finish` 再 `m.close()` |
+| 访客被禁言/请出后还能操作 | 浏览器缓存旧 `editor.js`，或 `room_controls` 记录的 `actor_key` 与当前身份不一致（清过 localStorage 的 `guest_id` 会变成新访客键） | 强刷；请出对匿名访客按 `guest_id` 生效，清除本地存储会换新身份，必要时让主人改用房间密码 |
+| 访客被请出后仍能看到页面（只是不能改） | 设计如此：被封禁者会切为只读（聊天禁用并显示原因与剩余时间），不是踢出页面 | 需要彻底不让进：在封禁列表保持封禁，或关闭房间协作并更换邀请链接；解除封禁后对方可立即恢复编辑 |
+| 登录提示「密码连续输错次数过多，账号登录已暂时锁定」 | `RateLimiter` 对「IP + 账号」10 分钟内失败 6 次触发 429；同 IP 累计 30 次也会锁 | 等约 10 分钟自动解锁，或换网络 / 管理员确认非他人爆破后由用户稍后重试；账号桶在登录成功后自动清零（可查 `rate_limits` 表 `login:acct:*` / `login:ip:*`） |
+| 登录提示「这个账号已被管理员封禁」 | 后台用户管理封禁了该账号（`status='banned'`，附原因与到期时间） | 到后台「封禁列表」查看原因并解封，或等到期自动恢复；永久封禁 `banned_until=0` |
+| 后台写操作返回 403 `csrf_check` / `bad_origin` | 请求未带 `X-Pindou-Api: 1` 且不是同源来源（浏览器插件、脚本直连、跨站页面） | 用站内页面操作；脚本调用需带 `X-Pindou-Api: 1` 头并保持同源 Cookie；检查反向代理是否改写了 `Host` |
+| 手机端弹窗底部按钮看不到 / 弹窗超出屏幕 | `enhance.css` 未加载或被缓存；或卡片选择器被改成后代写法 | 强刷；确认 `index.html` 引入了 `enhance.css`，且规则是 `.modal-card.modal-leave`（卡片自身类名）而非 `.modal-leave .modal-card` |
+| 离开画室后弹窗反复弹 / 强制阅读弹窗重复出现 | 强制阅读弹窗按 `sessionStorage['pindou_room_notice_{id}']` 对同一公告去重，新公告 id 会再弹一次 | 同一公告只弹一次属设计；若确实重复，检查公告是否被重新生成（每次 `notify=popup` 的离开都会新建一条 `room_notices`） |
+| 切到「极致清晰」提示警告 | 设计如此：PRO 会用约 2 倍格数（最多 256 格长边）重新采样，豆子/小板/耗时约 4 倍，未确认前保持原清晰度 | 点「我知道了，开启极致清晰 PRO」启用；觉得太重就切回「清晰」档，尺寸与预览会恢复原样 |
+| 豆仓图纸一直显示「可协作」/ 不变成「正在多人协作」 | 需画室里确实有**其他**人在线（主人自己在房不计入 `live_others`）；`editor.js` 每 12 秒心跳、豆仓每 6 秒轮询，最多约 6 秒延迟；对方离开超过 35 秒自动离线 | 刷新豆仓页；确认对方画室页在前后台未休眠（后台标签会继续心跳，但豆仓轮询在 `document.hidden` 时暂停，切回即刷新）；若仍异常查 `room_presence` 是否有该 `pattern_id` 行 |
+| 冻结后徽标一直「正在多人协作冻结中」 | 冻结只有主人回画室（`room-return` 或重新进入画室）/ 主人重新设策略才解除，伙伴无法自行解冻 | 主人回画室或打开该图纸即自动恢复；状态在 `patterns.collab_frozen` |
+| 切换豆子样式后封面还是旧图 | 浏览器缓存；本轮已给所有封面 URL 加 `?v={revision}-{updated_at}` | 强刷一次；若仍旧，确认 `CoverService::generate` 被调用及 `patterns.updated_at` 已更新 |
+| 上传图片报错 / 413 | `bin/start-web.bat` 的 `upload_max_filesize`、`post_max_size` 不足，或后台「站点设置」上传上限超过 PHP 配置 | 停止后改 `.bat` 参数重启；后台上限不超过 PHP 值 |
+| 后台概览卡片错位 | 浏览器缓存旧 `admin.css` | 强刷；确认 `admin.css` 中 `.adm-two-col` 为两列等宽 grid 且 `.adm-card` 为 flex 列 |
+| 换完头像顶栏没变、画室里没头像 | 旧 `ui.js` 未监听 `pindou:profile`，或旧 `collab-server.php` 未输出 `avatar_url` | 确认前端为新代码并强刷；重启实时服务；画室里需重新进入页面（`prepare()` 会带 `actor_avatar`） |
+| 注册报「暂时关闭了新用户注册」 | 后台「站点设置 → 开放注册」被关闭 | 管理员到 `/admin` 站点设置重新开启 |
+| 数据库锁错误 `database is locked` | 多请求并发 + 长事务；WAL 与 `busy_timeout=6000` 已开启 | 一般重试即恢复；避免把大 SQL 直接跑在正式库上，备份时停机或 checkpoint |
+| 画室/豆仓「作弊补全」徽标不显示 | 旧缓存；或图纸 `auto_filled` 仍为 0（没用过一键填满）；或轮询降级时旧 `collab.js` 没处理 `/ops` 返回的 flag | 强刷；查 `SELECT id,auto_filled,auto_fill_at FROM patterns WHERE id=?`；确认 `getOps()` 三个 return 都带 `auto_filled/auto_fill_at` |
+| 想清除「作弊补全」标记 | 设计如此：标记一旦写入永久保留（Minecraft 开作弊存档式），没有取消接口 | 需要干净图纸请新建 / 重新生成一张；不要在数据库里手工改，会与页面缓存和步骤面板不一致 |
+| 一键填满提示「图纸已经填满了」/「图纸还是全空的」 | `already_full` 没有任何空格；`nearest` 在全空画布上没有种子可扩散（`empty_canvas`） | 全空图请改选「统一颜色填满」；已填满无需再填 |
+| 一键填满提示被冻结 / 被请出 / 已被禁言 | 冻结 403 `frozen`、封禁 403 `kicked` 由 `access()` 返回；主人可回画室或解封 | 主人回画室 / 解除封禁 / 等冻结解除后重试（见第 5 节前几条） |
+| 大图一键填满后点撤销保存失败或很慢 | 单次 `applyOps` 硬上限 6000 条，100×100 填满撤销有 8,400+ 格 | 新 `flush()` 已自动每批 ≤6000 顺序提交（6,000 + 2,400）；若仍旧，确认浏览器加载的是第六轮 `editor.js` |
+| 闪卡 HTML 打开后没有倾斜/镭射动效 | 系统开了「减少动态效果」（`prefers-reduced-motion: reduce`）会禁用动效，属预期；或文件被邮件/聊天软件截断 | 用浏览器直接打开下载的原文件；需要动效时关闭系统减弱动态效果 |
+| 闪卡 HTML 文件偏大 / 图片不显示 | 画面以内嵌 `data:image/png;base64` 保存，体积随图纸尺寸增长（常规 60–130KB）；旧版本或手工编辑可能导致 dataURL 断裂 | 不要用文本编辑器改 HTML；需要分享压缩可以改用 PNG 闪卡 |
+| 导出的闪卡 PNG 不是 1080×1512 | PNG 闪卡固定 1080×1512 竖版卡面，和画室「导出 PNG（成品图 1×/2×/3×）」不是同一个功能 | 要成品大图用导出菜单里的 PNG 导出；要收藏卡用「导出拼豆闪卡 → PNG」 |
+| 点击导出无反应 / 没看到下载 | 浏览器拦截了程序触发的多文件下载，或下载目录权限不足 | 允许本站下载；一次只导出一个文件；换 Chrome / Edge 重试 |
+
+---
+
+## 6. 已知限制与后续建议
+
+1. **透明 PNG 去底**：本轮重写 `photoToPattern()` 后改为白底合成（移除了旧版 `alpha < 24` 跳过与 `removeBg` 中对透明像素的忽略）。透明背景 PNG 目前会按白底处理，去背景仍靠「粗去背景」开关；**未用透明 PNG 专项回归**。如业务需要，建议在降采样阶段保留 alpha 数组，`removeBg` 时把 `alpha < 24` 直接计为 `removed`（约 15 行改动）+ 补一个透明图用例。
+2. **限流是单库固定窗口**：`RateLimiter` 用 SQLite `rate_limits` 表计数，窗口从第一次命中开始固定，不是精确滑动窗口；多机 / 多实例部署时各库独立计数，必要时改为 Redis 等共享存储。当前未接验证码（登录锁定 10 分钟、注册 6 次/小时/IP 已能挡住常规爆破与灌水）；账号登录锁定的键是「IP + 用户名」，攻击者换 IP 可绕过账号桶（但仍受该 IP 30 次/10 分钟限制），高安全场景建议再按纯用户名计数。
+3. **访客身份基于 localStorage 的 `guest_id`**：匿名访客清缓存/换浏览器会变成新成员，主人对其的禁言/请出记录（`g:...` 键）随之失效；登录用户（`u:{id}`）不受影响。可后续要求访客登录后才可进房来根治。
+4. **封禁与禁言记录不自动清理**：`room_controls` 里过期 `banned_until` 只在读取时判定失效（`0` 未封禁、`-1` 永久、`>0` 到期时间戳），可定期在维护任务里删 `banned_until > 0 AND banned_until < now AND muted = 0` 的行；画室请出时长白名单为 `RoomService::KICK_MINUTES = [10, 30, 60, 360, 1440, 10080, 0]`，需要更多档位改这里与前端 `KICK_DURATIONS` 即可。后台账号封禁时长白名单为 `[0,1,3,7,30,90]` 天（`Admin::banUser` 与 `admin.js` 的 `BAN_DAY_OPTIONS`）。`room_notices`、`rate_limits`、`room_presence`、已读 `notifications` 等也会随使用缓慢增长（`room_presence` 心跳时约 1/30 概率清理 600 秒前旧行，关闭协作 / 关闭房间 / 请出 / 删图纸也会清对应行），可在后续维护工具里加批量清理策略。
+5. **通知与私聊无 WebSocket**：依赖约 22s（角标）与 2.8s（私聊页）轮询，不是即时推送；量小时够用，用户多了建议复用 `collab-server.php` 扩展私聊房间或在 `/messages` 里加 SSE。
+6. **实时服务为单进程内存房间**：在线状态不持久化，collab 重启后客户端自动重连并重新 `presence`；房间内消息走数据库不受影响。若需多实例水平扩展，需把房间广播改为外部消息总线（当前通过本机 TCP `/publish`）。
+7. **CSRF / 同源校验**：写接口现由 `Api::assertSameOrigin()` 要求 `X-Pindou-Api: 1` 头或同源 `Origin`（无头且 `Sec-Fetch-Site` 非 `same-origin` 一律 403），配合 `SameSite=Lax` Cookie；不是随机 Token 方案，若后续要给第三方开放 API 或嵌入跨站表单，需改为显式 Token / 签名。`<a>` 式 GET 接口均为只读。反向代理必须保留原始 `Host`（或正确设置 `X-Forwarded-Host` 且让 PHP 识别），否则 `Origin` 与 `Host` 不匹配会导致写请求被拒。
+    - **公开可读面**：`/api/config` 输出站点名、公告、上传/尺寸限制等非敏感配置，`/media/*` 按正则白名单提供封面与头像；不要往 `settings` 里放密钥类信息（`secret.key` 独立存放在 storage）。
+    - **上传文件**：仅做类型 / 大小校验，头像与封面经 GD 重新编码后输出；原图保存在 `storage/users/{id}/uploads`，不在 `public` 下、不直接对外提供访问路径，因此不依赖扩展名拦截即可避免被当作脚本执行。
+8. **`removeBg` 只在照片模式可用**，且是为纯色背景设计；复杂背景效果有限，属产品预期。
+9. **步骤面板的撤销栈仅当前页面内存有效**：`undoStack/redoStack` 最多 60 步，刷新页面后清空（改动已落库，不受影响）；远端协作者的 op 不会进本地栈，避免撤销掉别人的修改。
+10. **演示账号**：正式上线前请在后台修改 `demo` 等体验账号密码或停用它们，并在「站点设置」按需关闭开放注册。
+11. **广场 / 列表封面不体现 8 种样式**：`CoverService.php` 的封面是 GD 手绘卡片，固定豆子串珠画法、不读取 `cell_style`；切换样式会触发封面重生成与地址版本变化（避免缓存），但封面外观不会随样式改变。完整样式效果在画室、创建页预览与导出 PNG 中。若产品要求封面同步样式，在 `CoverService::generate()` 里按 `cell_style` 分支即可（属增强项，非缺陷）。
+12. **一键填满的 `pattern_ops` 体积**：一次填满会把所有被填格写进一条 op（`ops_json` 可为上万组 `[i,c]`，100×100 全图约数百 KB），大图频繁填满/撤销会让 `pattern_ops` 增长较快；目前没有按大小裁剪的自动压缩（只保留 `OPS_KEEP` 条数与 revision 历史）。同时 `applyOps` 单请求 6000 条上限保留不变，所以撤销大图填满必须走 `flush()` 分批。
+13. **作弊标记不可清除**：`auto_filled` 只增不减（含复制/复刻继承），没有「取消标记」接口与后台入口；老数据迁移后默认 `auto_filled=0` 会被视为手工。若业务上要允许申诉撤销，应新增管理员专用接口并同步广播 `meta`/`reset`。
+14. **闪卡是纯前端生成**：`card.js` 依赖画室/详情页已加载的 `pattern.cells` 与 `state.palette`，HTML 内嵌画面是 `data:image/png;base64`（体积随图纸尺寸增长，常规 60–130KB；100×100 约 300KB+）；卡面标题/简介按长度自动省略，字体回退到 `KaiTi` / `Microsoft YaHei`（缺字时浏览器回退），不是服务端出图；PNG 闪卡固定 1080×1512，不与成品 PNG 导出的 1×/2×/3× 尺寸联动。导出后不能从服务端重新渲染旧卡面（无存档），只能重新导出。
+15. **一键填满的广播为全量 `reset`**：为了让所有客户端一次到位，`autoFill()` 广播整张 `cells` 数组（万格级 JSON），在线房间人数很多时会瞬时放大大消息体积；轮询客户端则在下次 `/ops` 拿全量。当前定位为小房间协作，如要支撑几十人房间可改为增量 op + 客户端比较。
+
+---
+
+## 7. 二次开发指引
+
+### 7.1 新增一种豆子样式（4 步）
+
+1. `public/assets/js/pixel.js`：在 `CELL_STYLES` 加一项 `{key, name, note}`，并在 `drawPatternCell()` 里按 `style` 画出新形状（`renderPatternArt`、缩略图、导出 PNG 都会自动走这里）；`normalizeCellStyle()` 会自动接受新 key；
+2. `src/PatternService.php`：把 key 加进 `STYLES` 数组（后端白名单；否则 `normalizeStyle()` 会回退 `bead`，保存不上）；
+3. 前端选择器无需手改：创建页 `create.js` 的 `.pv-styles` 与画室 `editor.js` 的 `openStylePicker()` 都是遍历 `CELL_STYLES` 生成的，新 key 自动出现（缩略图由 `renderPatternArt` 绘制）；
+4. 封面（可选）：`src/CoverService.php` 的 GD 封面目前固定为豆子串珠画法、不读 `cell_style`；若希望广场封面也体现新样式，需要在 `generate()` 里按 `$pattern['cell_style']` 分支绘制。导出 / 导入 `.pindou.json` 已默认透传 `cell_style`。
+
+### 7.2 新增一种通知类型（如「图纸被复刻」）
+
+1. 后端在触发点调用 `SocialService::notify($userId, 'forked', $actorId, ['pattern_id'=>...])`（当前为 private，可改为 public，或新增一个包装方法）；
+2. `summary()` 若希望未读通知数增长，无需改动（它统计 `notifications.read_at IS NULL`）；若想独立角标则扩展 `summary()` 与前端 `state.js` 的角标字段；
+3. `ui.js` 的 `openNotificationsModal()` / `actions()` 按 `type` 补文案与按钮（`actionable` 机制可复用）；
+4. `social.css` 补对应样式。
+
+### 7.3 新增页面路由
+
+1. `public/assets/js/app.js` 在 `render()` 的分支里加 `path === '/xxx'` 并 `await renderXxx(view, ctx, query)`，新建 `public/assets/js/xxx.js` 导出 `renderXxx(view, ctx, query)`；在 `public/index.html` 不需要额外改入口（`app.js` 静态 import 新模块即可）。
+2. 样式追加到对应 CSS：主样式 `styles.css`、主题 `theme.css`、社交流 `social.css`、后台 `admin.css`，而**移动端适配与本次新增组件（公告条、好友页新结构、后台封禁/公告、离开弹窗、封禁列表、强制阅读弹窗等）统一放 `enhance.css`**（`index.html` 已引入，加载顺序在最后）；新弹窗优先复用 `.modal-card.modal-*` 结构以自动获得移动端高度约束。
+3. 站内链接用普通 `<a href="/xxx">` 即可被 `app.js` 拦截做 SPA 跳转；需要拦截离开时用 `ctx.setCleanup()` / `window.__pindouNavGuard`。
+
+### 7.4 修改测试方法（本轮 e2e 已清理，如何复刻）
+
+本轮（第四、五、六轮）同样采用「隔离数据目录 + 无头 Chrome CDP」：以 `PINDOU_STORAGE=D:/Pdou/storage/tmp-e2e`、`PINDOU_PORT=8198`、`PINDOU_WS_PORT=8098` 启动隔离 Web（`php -S 127.0.0.1:8198 -t public public/router.php`）与隔离 collab（`bin/collab-server.php`）；Node 脚本直接调 REST 断言（第四轮从零安装跑 76 项，第五轮补 presence / live / PRO 数据校验，第六轮 `api-test.mjs` 18 项覆盖一键填满与继承），另用无头 Chrome（`--remote-debugging-port=9333 --user-data-dir=D:/Pdou/storage/tmp-chrome`）通过 CDP `Runtime.evaluate` 驱动页面点击并 `Page.captureScreenshot` 截图（第六轮 `ui-test.mjs` 覆盖闪卡与填满全流程）。第六轮额外经验：
+- **下载捕获**：该版本无头 Chrome 下 `Browser.setDownloadBehavior {behavior:"allow"}` 的 blob 下载会被取消（`downloadWillBegin` 后立刻 `canceled`）。改用页面内 hook `HTMLAnchorElement.prototype.click`：遇到 `this.download && /^blob:/` 的链接时 `fetch(this.href)` 读成 Blob 经 `FileReader` 存 `window.__downloads`（base64），再由 Node 侧 `Runtime.evaluate` 取回写盘；离线打开下载的 HTML 用 `file:///D:/...` 正斜杠路径。
+- **无头 Chrome** 用独立 `--user-data-dir`，第二用户用 `Target.createBrowserContext` 隔离 Cookie，模拟访客进房验收实时 `reset`。
+- 测试脚本假定隔离库是全新的（安装接口只能成功一次、用户名不能重复），重跑前先停止隔离实例并删除 `tmp-e2e` 再重启；
+- 启动隔离实例时 Web 与 collab 都要设相同的 `PINDOU_WS_PORT`，Web 进程还要设 `PINDOU_PORT`，否则 `Realtime::publish` 会推到正式 8081；
+- 正式库 `D:\Pdou\storage\pindou.sqlite` 全程不参与；测完停止隔离进程、杀掉无头 Chrome 并删除 `storage/tmp-e2e*`、`tmp-shots*`、`tmp-chrome*` 等临时文件（第六轮已全部清理，`storage/tmp` 为空）。
+
+### 7.5 调整闪卡卡面 / 新增导出格式（第六轮）
+
+- 闪卡逻辑全部在 `public/assets/js/card.js`：`cardData(pattern)` 汇总标题/作者/画面/统计/是否作弊；`buildFlashcardHtml(pattern)` 拼自包含 HTML（CSS 与倾斜脚本都内联在模板字符串内，改样式时同步改内联 `<style>` 而不是 `enhance.css`）；`drawCardPng(pattern)` 用 Canvas 2D 画 1080×1512 PNG，尺寸常量在函数开头，改版式时同步调整坐标即可。
+- 入口统一在 `openFlashcardExport(pattern)`：画室 `editor.js` 的 `openFlashcardDialog()` 与详情页 `explore.js` 的 `[data-export-card]` 都调它；弹窗按钮 `[data-fc-kind]` 与 `[data-fc-go]` 在 `enhance.css` 有样式。
+- 新增一种导出格式（如 WebP 卡面）：在 `cardData` 之后复用 `renderCardArt()` 画到离屏 Canvas，`canvas.toBlob(..., 'image/webp')` 再走 `downloadBlob()`，并在 `openFlashcardExport` 的弹窗里多放一个 `[data-fc-kind]` 按钮。
+- 作弊 / 手工的卡面差异只在 `cardData().cheat`（取 `pattern.auto_filled`）：HTML 里控制 `.fc-stamp`、`.fc-seal`、`.fc-note`；PNG 里控制角标文案与印章颜色（红 / 绿）。不要在前端其他地方另存一份标记。
+
+---
+
+## 8. 交接检查表
+
+- [x] 正式 Web（8188，PID 20804）与实时服务（8081，PID 25560）均在运行，`/api/health` 正常；本轮未改 `collab-server.php`，未重启正式 8081。
+- [x] 隔离测试进程（8198 / 8098）、无头 Chrome（9333）已停止并确认端口关闭；`storage/tmp-e2e`、`storage/tmp-chrome` 已删除、`storage/tmp` 为空，正式库未受污染（5 用户 / 15 图纸 / `auto_filled=1` 为 0）。
+- [x] 全量语法检查通过（26 PHP + 17 JS，新增 `card.js`）。
+- [x] 第六轮验证：隔离实例（8198 / 8098）+ 无头 Chrome CDP：`api-test.mjs` 18/18 通过（填满、`already_full`、擦除后标记保留、ops flag、duplicate/fork 继承、`empty_canvas`、非法色 400、就近扩散）；`ui-test.mjs` 67 PASS / 1 项为断言字符串格式差异（`fmtNum(8400)` 显示 `8,400`，界面正确非缺陷），全部页面 0 JS 报错；覆盖弹窗 272 色、统一色填满 400 格、徽标/按钮禁用/步骤面板/去重 toast、擦除撤销重做标记不消失、HTML 闪卡下载离线打开（内嵌画面 + 印章 + 3D 倾斜 `matrix3d`）、PNG 闪卡 1080×1512、豆仓徽标、详情页印章与导出按钮、双人协作 `reset` 实时同步、100×100 大图填满 8,400 格后撤销分批（6,000 + 2,400）保存成功、手机 390×844 弹窗在屏内。
+- [x] 第五轮验证：隔离实例（8198 / 8098）+ 无头 Chrome CDP：PRO 预览 116×73 → 232×146 / 33,872 颗 / 108 色 / 约 0.4 秒，保存落库与画室打开正常；与源图逐格色差 MAE 9.57 → 5.18、RMSE 17.37 → 10.97；PRO ↔ 清晰来回切换正常；豆仓徽标「可协作 → 正在多人协作 → 正在多人协作冻结中 → 可协作」自动流转；被请出者心跳 403 `kicked`、解封恢复；控制台 0 报错。
+- [x] 第四轮验证：全新隔离库接口回归 76/76 通过；桌面 + 手机截图走查（后台封禁列表 / 发布管理 / 用户封禁、公告条与列表、好友页新版、画室与成员/封禁弹窗、离开弹窗底部按钮可见、强制阅读弹窗、极致清晰警告）控制台 0 报错。
+- [x] 更早回归：安装与后台布局 10/10、接口 16/16、创建页 5/5、双人画室 12/12、社交 9/9。
+- [x] `README.md`、`docs/TECHNICAL.md`、`docs/HANDOVER.md` 已更新；`.workbuddy/memory/` 日志已追加。
+- [ ] 对外正式部署前：绑域名 / 上 HTTPS 与 `PINDOU_WS_URL`、确认反代保留原始 `Host`（同源校验依赖）、改演示账号密码、配置 `storage` 备份、按第 6 节评估是否接入共享限流存储与验证码。

@@ -1,0 +1,1290 @@
+/* ==========================================================================
+   豆纸铺 · 管理员后台
+   在 styles.css / theme.css 之后加载，颜色全部走 CSS 变量，自动适配换色与夜间模式
+   ========================================================================== */
+
+.admin-shell {
+  padding-top: 26px;
+  padding-bottom: 56px;
+}
+
+.admin-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.admin-top .page-sub {
+  max-width: 560px;
+}
+
+.admin-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adm-me {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 5px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--card);
+  box-shadow: 2px 3px 0 var(--shadow-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.adm-me em {
+  font-style: normal;
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--card);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+/* --------------------------------------------------------------------------
+   布局：侧栏 + 主区
+   -------------------------------------------------------------------------- */
+
+.admin-layout {
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.admin-side {
+  position: sticky;
+  top: 86px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.admin-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  box-shadow: 4px 5px 0 var(--shadow-ink);
+}
+
+.admin-nav a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background 0.16s, color 0.16s, transform 0.16s;
+}
+
+.admin-nav a .ico {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.admin-nav a:hover {
+  background: var(--cream-1);
+  color: var(--ink);
+}
+
+.admin-nav a.is-active {
+  background: var(--ink);
+  color: var(--card);
+  border-color: var(--ink);
+  box-shadow: 2px 3px 0 var(--shadow-ink);
+  transform: translateY(-1px);
+}
+
+.admin-side-tip {
+  padding: 12px 14px;
+  border: 1.8px dashed rgba(var(--ink-rgb), 0.35);
+  border-radius: 16px;
+  background: var(--cream-1);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.admin-side-tip b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.admin-side-tip b .ico {
+  width: 14px;
+  height: 14px;
+  color: var(--caramel);
+}
+
+.admin-side-tip p {
+  margin: 0;
+}
+
+.admin-main {
+  min-width: 0;
+  min-height: 240px;
+}
+
+.adm-loading {
+  padding: 36px 0;
+}
+
+.adm-error {
+  padding: 8px 0;
+}
+
+/* --------------------------------------------------------------------------
+   通用卡片 / 网格
+   -------------------------------------------------------------------------- */
+
+.adm-view {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+/* 概览：六张统计卡排成整齐的 3 × 2，卡片内边距与下方两列卡片保持同一基线 */
+.adm-overview .adm-stats {
+  gap: 18px;
+}
+
+.adm-overview .adm-stat {
+  min-height: 92px;
+  padding: 16px 18px;
+}
+
+.adm-overview .adm-stat-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.adm-overview .adm-stat-info small {
+  white-space: normal;
+}
+
+.adm-overview .adm-card {
+  padding: 20px 22px;
+}
+
+.adm-overview .adm-card-head {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1.5px dashed var(--line);
+}
+
+.adm-overview .adm-two-col > .adm-card > .adm-list,
+.adm-overview .adm-two-col > .adm-card > .empty-state,
+.adm-overview .adm-two-col > .adm-card > .adm-list-row {
+  flex: 1 1 auto;
+}
+
+.adm-card {
+  position: relative;
+  padding: 18px 20px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  box-shadow: 4px 5px 0 var(--shadow-ink);
+  min-width: 0;
+}
+
+.adm-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.adm-card-head h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.adm-card-head h3 small {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.adm-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+
+.adm-two-col.is-even {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* 同一行的卡片等高，列与列之间的缝上下对齐 */
+.adm-two-col > .adm-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
+.adm-two-col > .adm-card > .adm-trend {
+  flex: 1 1 auto;
+  align-items: flex-end;
+}
+
+/* --------------------------------------------------------------------------
+   概览统计卡
+   -------------------------------------------------------------------------- */
+
+.adm-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+}
+
+/* 概览固定 3 列 × 2 行、存储固定 4 列，避免最后一张卡片孤零零掉到下一行 */
+.adm-stats.is-six {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.adm-stats.is-four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1180px) {
+  .adm-stats.is-four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .adm-stats.is-six {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.adm-stat {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 18px;
+  box-shadow: 3px 4px 0 var(--shadow-ink);
+  min-width: 0;
+}
+
+.adm-stat-ico {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--cream-6);
+  color: var(--ink);
+}
+
+.adm-stat-ico .ico {
+  width: 20px;
+  height: 20px;
+}
+
+.adm-stat-ico.c1 { background: var(--cream-6); }
+.adm-stat-ico.c2 { background: var(--mint-1); }
+.adm-stat-ico.c3 { background: var(--sky-1); }
+.adm-stat-ico.c4 { background: var(--cream-7); }
+
+.adm-stat-info {
+  min-width: 0;
+}
+
+.adm-stat-info b {
+  display: block;
+  font-size: 23px;
+  line-height: 1.15;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.adm-stat-info > span {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.adm-stat-info small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+/* --------------------------------------------------------------------------
+   7 天趋势柱状图
+   -------------------------------------------------------------------------- */
+
+.adm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.adm-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.adm-legend i {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1.6px solid var(--ink);
+  display: inline-block;
+}
+
+.adm-legend .lg-users { background: var(--caramel); }
+.adm-legend .lg-patterns { background: var(--blue); }
+
+.adm-trend {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.adm-trend-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.adm-trend-bars {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 128px;
+  padding: 0 2px 4px;
+  border-bottom: 2px solid rgba(var(--ink-rgb), 0.18);
+  background-image: linear-gradient(to top, rgba(var(--ink-rgb), 0.07) 1px, transparent 1px);
+  background-size: 100% 32px;
+}
+
+.adm-bar {
+  width: 14px;
+  max-width: 32%;
+  border-radius: 6px 6px 2px 2px;
+  border: 1.6px solid var(--ink);
+  transition: height 0.4s var(--ease);
+}
+
+.adm-bar.is-users { background: var(--caramel); }
+.adm-bar.is-patterns { background: var(--blue); }
+.adm-bar[data-empty='1'] { border: none; opacity: 0; }
+
+.adm-trend-num {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.adm-trend-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  text-align: center;
+  line-height: 1.35;
+}
+
+.adm-trend-label small {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+/* --------------------------------------------------------------------------
+   概览里的列表
+   -------------------------------------------------------------------------- */
+
+.adm-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.adm-list-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-bottom: 1.5px dashed var(--line);
+}
+
+.adm-list-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.adm-list-row:first-child {
+  padding-top: 0;
+}
+
+.adm-list-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.adm-list-user > div {
+  min-width: 0;
+}
+
+.adm-list-user b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-list-user span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-list-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.adm-thumb {
+  display: block;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border: 2px solid var(--ink);
+  border-radius: 11px;
+  overflow: hidden;
+  background: var(--cream-1);
+}
+
+.adm-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.adm-thumb.is-sm {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.adm-recent-title {
+  min-width: 0;
+}
+
+.adm-recent-title b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-recent-title span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --------------------------------------------------------------------------
+   徽标 / 用量条
+   -------------------------------------------------------------------------- */
+
+.adm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1.6px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream-1);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.adm-badge .ico {
+  width: 12px;
+  height: 12px;
+}
+
+.adm-badge.is-admin {
+  background: var(--ink);
+  color: var(--card);
+}
+
+.adm-badge.is-admin .ico {
+  color: var(--tape);
+}
+
+.adm-badge.is-ok { background: var(--mint-1); }
+.adm-badge.is-off { background: var(--cream-7); }
+.adm-badge.is-public { background: var(--sky-1); }
+.adm-badge.is-private { background: var(--cream-1); }
+
+.adm-usage {
+  min-width: 128px;
+}
+
+.adm-usage-bar {
+  height: 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream-2);
+  overflow: hidden;
+}
+
+.adm-usage-bar i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: var(--caramel);
+}
+
+.adm-usage-bar.is-warn i {
+  background: var(--red);
+}
+
+.adm-usage span {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.adm-muted {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   工具栏 / 表格 / 分页
+   -------------------------------------------------------------------------- */
+
+.adm-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 18px;
+  box-shadow: 3px 4px 0 var(--shadow-ink);
+}
+
+.adm-toolbar .search-box {
+  flex: 1 1 200px;
+  max-width: none;
+  min-width: 160px;
+  height: 40px;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.adm-select {
+  height: 40px;
+  padding: 0 10px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.adm-select:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(var(--brown-rgb), 0.25);
+}
+
+.adm-table-wrap {
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  box-shadow: 4px 5px 0 var(--shadow-ink);
+  overflow: hidden;
+}
+
+.adm-table-scroll {
+  overflow-x: auto;
+}
+
+.adm-table {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.adm-table.is-compact {
+  min-width: 560px;
+}
+
+.adm-table th {
+  padding: 11px 14px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: var(--ink-2);
+  background: var(--cream-2);
+  border-bottom: 2px solid var(--ink);
+  white-space: nowrap;
+}
+
+.adm-table td {
+  padding: 12px 14px;
+  vertical-align: middle;
+  border-bottom: 1.5px dashed var(--line);
+}
+
+.adm-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.adm-table tbody tr:hover td {
+  background: rgba(var(--ink-rgb), 0.035);
+}
+
+.adm-table td small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.adm-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 170px;
+}
+
+.adm-user-cell > div {
+  min-width: 0;
+}
+
+.adm-user-cell b {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+.adm-user-cell span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.adm-self {
+  display: inline-block;
+  font-style: normal;
+  padding: 1px 6px;
+  margin-left: 3px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--card);
+  font-size: 10px;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+
+.adm-title-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+}
+
+.adm-title-cell > div {
+  min-width: 0;
+}
+
+.adm-title-cell b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 230px;
+}
+
+.adm-title-cell span {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 230px;
+}
+
+.adm-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.adm-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.adm-pager-info {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.adm-pager-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.adm-page-foot {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+/* --------------------------------------------------------------------------
+   存储空间
+   -------------------------------------------------------------------------- */
+
+.adm-area-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.adm-area-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 12px;
+  padding: 10px 0;
+  border-bottom: 1.5px dashed var(--line);
+}
+
+.adm-area-row:first-child {
+  padding-top: 0;
+}
+
+.adm-area-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.adm-area-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.adm-area-size {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.adm-area-bar {
+  grid-column: 1 / -1;
+  height: 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--cream-2);
+  overflow: hidden;
+}
+
+.adm-area-bar i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: var(--caramel);
+}
+
+.adm-maint {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.adm-maint-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1.6px dashed rgba(var(--ink-rgb), 0.32);
+  border-radius: 14px;
+  background: var(--cream-1);
+}
+
+.adm-maint-item b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.adm-maint-item small {
+  display: block;
+  margin-top: 2px;
+  max-width: 360px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.adm-maint-item .btn {
+  flex: none;
+}
+
+.adm-count-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.adm-count-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1.6px solid rgba(var(--ink-rgb), 0.35);
+  border-radius: 999px;
+  background: var(--cream-1);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.adm-count-chip b {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+/* --------------------------------------------------------------------------
+   站点设置表单
+   -------------------------------------------------------------------------- */
+
+.adm-settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.adm-sec-head {
+  margin-bottom: 12px;
+}
+
+.adm-sec-head b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.adm-sec-head b .ico {
+  width: 17px;
+  height: 17px;
+  color: var(--brown);
+}
+
+.adm-sec-head small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.adm-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 14px;
+}
+
+.adm-field-wide {
+  grid-column: 1 / -1;
+}
+
+.adm-switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  border: 1.6px dashed rgba(var(--ink-rgb), 0.32);
+  border-radius: 14px;
+  background: var(--cream-1);
+  cursor: pointer;
+}
+
+.adm-switch-row .switch {
+  flex: none;
+  margin-top: 2px;
+}
+
+.adm-switch-row b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.adm-switch-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink-3);
+}
+
+.adm-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 14px;
+  border-top: 1.6px dashed var(--line);
+}
+
+.adm-settings-actions .adm-save-hint {
+  flex: 1 1 200px;
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------------------------
+   日志
+   -------------------------------------------------------------------------- */
+
+.adm-log-detail {
+  max-width: 430px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.adm-log-ip {
+  font-family: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.adm-log-target {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--cream-2);
+  border: 1px solid rgba(var(--ink-rgb), 0.25);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   编辑用户弹窗
+   -------------------------------------------------------------------------- */
+
+.modal-card.modal-user-edit {
+  width: min(620px, 100%);
+}
+
+.adm-edit-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border: 1.6px dashed rgba(var(--ink-rgb), 0.32);
+  border-radius: 16px;
+  background: var(--cream-1);
+}
+
+.adm-edit-head > div {
+  min-width: 0;
+}
+
+.adm-edit-head b {
+  display: block;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.adm-edit-head span {
+  display: block;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.adm-edit-stats {
+  margin-top: 2px;
+  font-size: 12px !important;
+  color: var(--ink-2) !important;
+}
+
+.adm-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 12px;
+}
+
+.adm-quota-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adm-quota-row input {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.adm-quota-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.adm-quota-chips button {
+  padding: 4px 9px;
+  border: 1.6px solid var(--ink);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.adm-quota-chips button:hover {
+  background: var(--cream-6);
+  transform: translateY(-1px);
+}
+
+.adm-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* --------------------------------------------------------------------------
+   响应式
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 980px) {
+  .admin-layout {
+    grid-template-columns: 1fr;
+  }
+  .admin-side {
+    position: static;
+  }
+  .admin-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 8px;
+    gap: 6px;
+  }
+  .admin-nav a {
+    white-space: nowrap;
+    padding: 8px 12px;
+    flex: none;
+  }
+  .admin-side-tip {
+    display: none;
+  }
+  .adm-two-col,
+  .adm-two-col.is-even {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .admin-shell {
+    padding-top: 18px;
+  }
+  .admin-top {
+    align-items: flex-start;
+  }
+  .adm-stats,
+  .adm-stats.is-six,
+  .adm-stats.is-four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .adm-stat {
+    padding: 11px 12px;
+    gap: 9px;
+    border-radius: 16px;
+  }
+  .adm-stat-ico {
+    width: 34px;
+    height: 34px;
+  }
+  .adm-stat-ico .ico {
+    width: 17px;
+    height: 17px;
+  }
+  .adm-stat-info b {
+    font-size: 19px;
+  }
+  .adm-card {
+    padding: 15px 14px;
+    border-radius: 18px;
+  }
+  .adm-toolbar {
+    padding: 10px;
+  }
+  .adm-toolbar .adm-select {
+    flex: 1 1 30%;
+    min-width: 0;
+  }
+  .adm-maint-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .adm-field-grid,
+  .adm-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .adm-trend-num {
+    display: none;
+  }
+  .adm-trend-bars {
+    height: 100px;
+    gap: 3px;
+  }
+  .adm-bar {
+    width: 10px;
+  }
+  .adm-edit-head {
+    flex-wrap: wrap;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   夜间模式微调
+   -------------------------------------------------------------------------- */
+
+html[data-dark='1'] .adm-bar,
+html[data-dark='1'] .adm-legend i {
+  border-color: rgba(var(--ink-rgb), 0.75);
+}
+
+html[data-dark='1'] .adm-table th {
+  background: var(--cream-2);
+}
+
+html[data-dark='1'] .adm-stat-ico,
+html[data-dark='1'] .admin-nav a.is-active,
+html[data-dark='1'] .adm-badge.is-admin {
+  border-color: transparent;
+}

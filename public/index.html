@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>豆纸铺 · 把喜欢的瞬间拼成一颗一颗的小确幸</title>
+  <meta name="description" content="豆纸铺是一个手帐风格的在线拼豆网站：上传照片几秒生成拼豆图纸，支持多人实时协作、边拼边聊、创作广场与专属豆仓。">
+  <meta name="theme-color" content="#fbf2e3">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <script>
+    // 尽早套用本机保存的底纹与明暗标记，避免首屏闪一下旧底色
+    (function () {
+      try {
+        var t = JSON.parse(localStorage.getItem('pindou_theme_v1') || 'null') || {};
+        var root = document.documentElement;
+        root.dataset.pattern = /^(dots|grid|lines|cross|plain)$/.test(t.pattern || '') ? t.pattern : 'dots';
+        root.dataset.theme = t.preset || 'caramel';
+        if (t.paper) {
+          var h = String(t.paper).replace('#', '');
+          if (h.length === 6) {
+            var r = parseInt(h.slice(0, 2), 16) / 255, g = parseInt(h.slice(2, 4), 16) / 255, b = parseInt(h.slice(4, 6), 16) / 255;
+            var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            root.dataset.dark = lum < 0.3 ? '1' : '0';
+          }
+        } else if (t.preset === 'midnight') {
+          root.dataset.dark = '1';
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="preload" href="/assets/fonts/wenkai/regular.css" as="style">
+  <link rel="stylesheet" href="/assets/fonts/wenkai/regular.css">
+  <link rel="stylesheet" href="/assets/fonts/wenkai/bold.css">
+  <link rel="stylesheet" href="/assets/css/styles.css">
+  <link rel="stylesheet" href="/assets/css/theme.css">
+  <link rel="stylesheet" href="/assets/css/social.css">
+  <link rel="stylesheet" href="/assets/css/admin.css">
+  <link rel="stylesheet" href="/assets/css/enhance.css">
+</head>
+<body>
+  <div id="route-bar" class="route-bar" aria-hidden="true"></div>
+
+  <div id="app">
+    <div class="boot-loading" id="boot-loading" role="status" aria-live="polite">
+      <div class="boot-inner">
+        <svg class="boot-logo" width="72" height="72" viewBox="0 0 48 48" aria-hidden="true">
+          <rect x="2.5" y="3" width="43" height="43" rx="14" fill="#FFF9EF" stroke="#3F2A1D" stroke-width="2.8"/>
+          <circle cx="24" cy="13.5" r="5.4" fill="#E8786B" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="35.2" cy="20" r="5.4" fill="#F0C060" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="35.2" cy="33" r="5.4" fill="#89A56B" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="24" cy="39.5" r="5.4" fill="#7DAFC2" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="12.8" cy="33" r="5.4" fill="#B08BB5" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="12.8" cy="20" r="5.4" fill="#E99AA8" stroke="#3F2A1D" stroke-width="2.1"/>
+          <circle cx="24" cy="26.5" r="4.2" fill="#3F2A1D"/>
+        </svg>
+        <p class="boot-title">豆纸铺</p>
+        <p class="boot-text"><span class="spinner" aria-hidden="true"></span> 正在铺开卡纸和豆子…</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+  <div id="modal-root" class="modal-root"></div>
+
+  <noscript>
+    <div class="noscript-box">豆纸铺的画室需要开启 JavaScript 才能使用，请在浏览器设置里允许后刷新页面。</div>
+  </noscript>
+
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>

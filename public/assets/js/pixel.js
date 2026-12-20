@@ -1,0 +1,1223 @@
+/**
+ * 拼豆像素引擎：色卡工具、图纸绘制、照片转图纸、导出。
+ */
+
+export const SERIES = {
+  A: '奶油黄',
+  B: '森系绿',
+  C: '晴空蓝',
+  D: '葡萄紫',
+  E: '樱花粉',
+  F: '莓果红',
+  G: '焦糖棕',
+  H: '云朵白',
+  M: '莫兰迪',
+  P: '糖果色',
+  R: '复古色',
+};
+
+export const BOARD = 29;
+const INK = '#3F2A1D';
+const PAPER_BG = '#F5ECE0';
+const CARD_BG = '#FFFBF3';
+
+/* ------------------------------------------------------------------ */
+/* 颜色与统计                                                           */
+/* ------------------------------------------------------------------ */
+
+export function hexToRgb(hex) {
+  const h = String(hex || '#000000').replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h.padEnd(6, '0');
+  return [parseInt(full.slice(0, 2), 16) || 0, parseInt(full.slice(2, 4), 16) || 0, parseInt(full.slice(4, 6), 16) || 0];
+}
+
+export function rgbToHex(r, g, b) {
+  const to = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+  return `#${to(r)}${to(g)}${to(b)}`;
+}
+
+export function luminance(r, g, b) {
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+export function inkFor(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  return luminance(r, g, b) > 168 ? '#3F2A1D' : '#FFFBF3';
+}
+
+// 色号文字用紧凑的粗体无衬线字体，三位色号（如 H12）也能塞进小格子
+const CODE_FONT = '"Bahnschrift", "DIN Alternate", "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+
+function relativeLum(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  const f = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+/** 色块上的色号用哪种墨色：按相对亮度在深墨与奶白里选对比度更高的那个 */
+export function codeInkFor(hex) {
+  const L = relativeLum(hex);
+  const dark = (L + 0.05) / (0.027 + 0.05);
+  const light = (0.94 + 0.05) / (L + 0.05);
+  return dark >= light ? '#3F2A1D' : '#FFFBF3';
+}
+
+/** 让色号自动缩到格子宽度以内；返回字号（px） */
+function fitCodeFont(g, code, cell, ratio = 0.86, weight = 700) {
+  let font = Math.max(5, cell * 0.36);
+  g.font = `${weight} ${font}px ${CODE_FONT}`;
+  const maxW = cell * ratio;
+  const tw = g.measureText(code).width;
+  if (tw > maxW && tw > 0) font = Math.max(4.5, (font * maxW) / tw);
+  g.font = `${weight} ${font}px ${CODE_FONT}`;
+  return font;
+}
+
+export function shadeHex(hex, amount) {
+  const [r, g, b] = hexToRgb(hex);
+  if (amount >= 0) {
+    return rgbToHex(r + (255 - r) * amount, g + (255 - g) * amount, b + (255 - b) * amount);
+  }
+  const t = Math.abs(amount);
+  return rgbToHex(r * (1 - t) + 24 * t, g * (1 - t) + 15 * t, b * (1 - t) + 10 * t);
+}
+
+export function boardsCount(w, h) {
+  return Math.ceil(w / BOARD) * Math.ceil(h / BOARD);
+}
+
+export function estimateMinutes(beads) {
+  // 新手速度按每小时约 480 颗估算，另加 15 分钟熨烫与收尾
+  return Math.max(5, Math.round((beads / 480) * 60 + 15));
+}
+
+export function formatDuration(minutes) {
+  const m = Math.max(1, Math.round(minutes));
+  if (m < 60) return `约 ${m} 分钟`;
+  const h = m / 60;
+  return `约 ${h >= 10 ? Math.round(h) : h.toFixed(1).replace(/\.0$/, '')} 小时`;
+}
+
+/**
+ * 统计每个色号用了多少颗；返回按数量从多到少排序的数组。
+ */
+export function countsFromCells(cells, palette) {
+  const counts = new Map();
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c >= 0) counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  const out = [];
+  counts.forEach((count, index) => {
+    const col = palette[index];
+    if (!col) return;
+    out.push({ index, count, code: col.code, hex: col.hex, series: col.series, series_name: col.series_name });
+  });
+  out.sort((a, b) => b.count - a.count || a.index - b.index);
+  return out;
+}
+
+export function statsFromCells(cells) {
+  let beads = 0;
+  const set = new Set();
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    if (c >= 0) {
+      beads++;
+      set.add(c);
+    }
+  }
+  return { beads, colors: set.size };
+}
+
+export function defaultColorIndex(cells, palette) {
+  const counts = countsFromCells(cells, palette);
+  if (counts.length) return counts[0].index;
+  // 空白图纸：选一个温柔的焦糖棕
+  const idx = palette.findIndex((c) => c.code === 'G9');
+  return idx >= 0 ? idx : 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* 画布绘制工具                                                         */
+/* ------------------------------------------------------------------ */
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+/**
+ * 可选豆子/格子样式：图纸生成后仍可随时切换。
+ */
+export const CELL_STYLES = [
+  { key: 'bead', name: '经典拼豆', note: '圆豆 + 穿线孔' },
+  { key: 'flat', name: '像素方格', note: '纯色方格，干净利落' },
+  { key: 'dot', name: '圆圆豆', note: '实心圆点，温柔可爱' },
+  { key: 'ring', name: '甜甜圈', note: '空心圆环，轻盈透气' },
+  { key: 'square', name: '圆角方块', note: '软乎乎的糖方块' },
+  { key: 'diamond', name: '复菱格', note: '菱形豆子，复古拼贴' },
+  { key: 'hex', name: '蜂巢格', note: '六边形蜂窝，新鲜感' },
+  { key: 'cross', name: '十字绣', note: '十字针脚，布艺手作感' },
+];
+
+export function normalizeCellStyle(style) {
+  const s = String(style || '').toLowerCase();
+  return CELL_STYLES.some((x) => x.key === s) ? s : 'bead';
+}
+
+function drawPolygon(g, pts) {
+  g.beginPath();
+  for (let i = 0; i < pts.length; i += 2) {
+    if (i === 0) g.moveTo(pts[i], pts[i + 1]);
+    else g.lineTo(pts[i], pts[i + 1]);
+  }
+  g.closePath();
+}
+
+/**
+ * 色号图纸：整格铺满色块，并在格子正中间印上色号（如 B14）。
+ * 格子太小时（格宽约 17px 以下，字号不足约 6px）色号会自动省略，只保留色块；放大后重新出现。
+ * showCode=false 时只铺色块。返回是否画出了色号文字。
+ */
+export function drawChartCell(g, x, y, cell, col, showCode = true) {
+  const base = col.base || '#CCCCCC';
+  g.fillStyle = base;
+  // 多铺 0.4px，避免相邻格子之间因为抗锯齿露出底纸细缝
+  g.fillRect(x, y, cell + 0.4, cell + 0.4);
+  const code = col.code;
+  if (!showCode || !code || cell < 9) return false;
+  g.save();
+  const font = fitCodeFont(g, code, cell, 0.86);
+  if (font < 6.1) {
+    g.restore();
+    return false;
+  }
+  g.fillStyle = codeInkFor(base);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(code, x + cell / 2, y + cell / 2 + Math.max(0.4, font * 0.04));
+  g.restore();
+  return true;
+}
+
+/**
+ * 画一颗豆子/一个格子。x、y 为格子左上角，cell 为格子边长。
+ * col: { base, rim, light, dark, code }
+ */
+export function drawPatternCell(g, x, y, cell, col, style = 'bead', showCode = false) {
+  const cx = x + cell / 2;
+  const cy = y + cell / 2;
+  const base = col.base || '#CCCCCC';
+  const rim = col.rim || shadeHex(base, -0.3);
+  const light = col.light || shadeHex(base, 0.36);
+  const dark = col.dark || shadeHex(base, -0.48);
+
+  if (cell < 4.5) {
+    g.fillStyle = base;
+    g.fillRect(x, y, cell + 0.35, cell + 0.35);
+    return;
+  }
+
+  const drawCode = () => {
+    if (!showCode || !col.code) return;
+    g.save();
+    const font = fitCodeFont(g, col.code, cell, 0.82);
+    g.fillStyle = codeInkFor(base);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(col.code, cx, cy + Math.max(0.5, font * 0.05));
+    g.restore();
+  };
+
+  if (style === 'flat') {
+    if (showCode) {
+      drawChartCell(g, x, y, cell, col, true);
+      return;
+    }
+    g.fillStyle = base;
+    g.fillRect(x, y, cell, cell);
+    if (cell >= 9) {
+      g.fillStyle = 'rgba(255,255,255,0.14)';
+      g.fillRect(x, y, cell, Math.max(1, cell * 0.1));
+      g.fillStyle = 'rgba(0,0,0,0.08)';
+      g.fillRect(x, y + cell - Math.max(1, cell * 0.08), cell, Math.max(1, cell * 0.08));
+    }
+    drawCode();
+    return;
+  }
+
+  if (style === 'dot') {
+    const r = cell * 0.42;
+    if (showCode) {
+      g.fillStyle = base;
+      g.beginPath();
+      g.arc(cx, cy, r, 0, Math.PI * 2);
+      g.fill();
+      drawCode();
+      return;
+    }
+    g.fillStyle = base;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+    if (cell >= 9) {
+      g.fillStyle = light;
+      g.beginPath();
+      g.ellipse(cx - r * 0.28, cy - r * 0.3, r * 0.34, r * 0.2, -0.5, 0, Math.PI * 2);
+      g.fill();
+    }
+    return;
+  }
+
+  if (style === 'ring') {
+    const r = cell * 0.34;
+    if (showCode) {
+      g.fillStyle = base;
+      g.beginPath();
+      g.arc(cx, cy, cell * 0.42, 0, Math.PI * 2);
+      g.fill();
+      drawCode();
+      return;
+    }
+    g.lineWidth = Math.max(1.4, cell * 0.17);
+    g.strokeStyle = base;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.stroke();
+    if (cell >= 12) {
+      g.lineWidth = Math.max(0.8, cell * 0.05);
+      g.strokeStyle = light;
+      g.beginPath();
+      g.arc(cx, cy, r - cell * 0.09, Math.PI * 1.05, Math.PI * 1.6);
+      g.stroke();
+    }
+    return;
+  }
+
+  if (style === 'square') {
+    const s = cell * 0.84;
+    const rx = Math.max(1, cell * 0.2);
+    const px = cx - s / 2;
+    const py = cy - s / 2;
+    g.fillStyle = base;
+    roundRectPath(g, px, py, s, s, rx);
+    g.fill();
+    if (!showCode && cell >= 10) {
+      g.lineWidth = Math.max(1, cell * 0.06);
+      g.strokeStyle = rim;
+      roundRectPath(g, px, py, s, s, rx);
+      g.stroke();
+      g.fillStyle = light;
+      roundRectPath(g, px + s * 0.14, py + s * 0.12, s * 0.42, s * 0.16, s * 0.08);
+      g.fill();
+    } else if (showCode) {
+      g.lineWidth = Math.max(0.8, cell * 0.04);
+      g.strokeStyle = dark;
+      roundRectPath(g, px, py, s, s, rx);
+      g.stroke();
+    }
+    drawCode();
+    return;
+  }
+
+  if (style === 'diamond') {
+    const r = cell * 0.46;
+    const pts = [cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy];
+    g.fillStyle = base;
+    drawPolygon(g, pts);
+    g.fill();
+    if (showCode) {
+      g.lineWidth = Math.max(0.8, cell * 0.04);
+      g.strokeStyle = dark;
+      drawPolygon(g, pts);
+      g.stroke();
+      drawCode();
+      return;
+    }
+    if (cell >= 10) {
+      g.lineWidth = Math.max(1, cell * 0.055);
+      g.strokeStyle = rim;
+      drawPolygon(g, pts);
+      g.stroke();
+      g.fillStyle = light;
+      const ri = r * 0.42;
+      drawPolygon(g, [cx, cy - ri, cx + ri, cy, cx, cy + ri, cx - ri, cy]);
+      g.fill();
+    }
+    return;
+  }
+
+  if (style === 'hex') {
+    const r = cell * 0.47;
+    const pts = [];
+    for (let k = 0; k < 6; k++) {
+      const ang = (Math.PI / 3) * k - Math.PI / 2;
+      pts.push(cx + Math.cos(ang) * r, cy + Math.sin(ang) * r);
+    }
+    g.fillStyle = base;
+    drawPolygon(g, pts);
+    g.fill();
+    if (showCode) {
+      g.lineWidth = Math.max(0.8, cell * 0.04);
+      g.strokeStyle = dark;
+      drawPolygon(g, pts);
+      g.stroke();
+      drawCode();
+      return;
+    }
+    if (cell >= 10) {
+      g.lineWidth = Math.max(1, cell * 0.055);
+      g.strokeStyle = rim;
+      drawPolygon(g, pts);
+      g.stroke();
+      g.fillStyle = light;
+      g.beginPath();
+      g.ellipse(cx - r * 0.24, cy - r * 0.28, r * 0.34, r * 0.2, -0.5, 0, Math.PI * 2);
+      g.fill();
+    }
+    return;
+  }
+
+  if (style === 'cross') {
+    if (showCode) {
+      g.fillStyle = base;
+      roundRectPath(g, x + cell * 0.08, y + cell * 0.08, cell * 0.84, cell * 0.84, cell * 0.16);
+      g.fill();
+      drawCode();
+      return;
+    }
+    g.lineCap = 'round';
+    g.lineWidth = Math.max(1.3, cell * 0.16);
+    g.strokeStyle = base;
+    g.beginPath();
+    g.moveTo(cx - cell * 0.3, cy - cell * 0.3);
+    g.lineTo(cx + cell * 0.3, cy + cell * 0.3);
+    g.moveTo(cx + cell * 0.3, cy - cell * 0.3);
+    g.lineTo(cx - cell * 0.3, cy + cell * 0.3);
+    g.stroke();
+    if (cell >= 12) {
+      g.lineWidth = Math.max(0.8, cell * 0.055);
+      g.strokeStyle = light;
+      g.beginPath();
+      g.moveTo(cx - cell * 0.26, cy - cell * 0.26);
+      g.lineTo(cx + cell * 0.06, cy + cell * 0.06);
+      g.stroke();
+    }
+    return;
+  }
+
+  // 默认：经典拼豆（圆豆 + 高光 + 穿线孔）
+  const r = cell * 0.48;
+  if (showCode) {
+    g.fillStyle = rim;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = base;
+    g.beginPath();
+    g.arc(cx, cy, Math.max(1, r - Math.max(1, cell * 0.05)), 0, Math.PI * 2);
+    g.fill();
+    drawCode();
+    return;
+  }
+  if (cell < 9.5) {
+    // 小格子（如 PRO 大图纸的预览、9px 左右导出）：直接铺满豆子本色，不做深色描边，
+    // 否则描边会占到一半以上面积，把整张图压暗、发灰，看起来就不像原图了。
+    g.fillStyle = base;
+    g.beginPath();
+    g.arc(cx, cy, cell * 0.5, 0, Math.PI * 2);
+    g.fill();
+    if (cell >= 7 && !showCode) {
+      // 很小的柔和光点：保留一点豆子的圆润质感，面积很小不影响整体颜色
+      g.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      g.beginPath();
+      g.arc(cx - cell * 0.16, cy - cell * 0.17, Math.max(0.5, cell * 0.1), 0, Math.PI * 2);
+      g.fill();
+    }
+  } else {
+    g.fillStyle = rim;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = base;
+    g.beginPath();
+    g.arc(cx, cy, Math.max(1, r - Math.max(1, cell * 0.06)), 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = light;
+    g.beginPath();
+    g.ellipse(cx - r * 0.22, cy - r * 0.28, r * 0.42, r * 0.3, -0.5, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = rim;
+    g.beginPath();
+    g.arc(cx, cy, Math.max(1, cell * 0.15), 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#FFF8EC';
+    g.beginPath();
+    g.arc(cx, cy, Math.max(0.7, cell * 0.1), 0, Math.PI * 2);
+    g.fill();
+  }
+}
+
+/**
+ * 把图纸画成拼豆图（用于详情、预览、导出）。
+ * options: { size, cellSize, background, showCodes, style, grid, chart }
+ * style 为 flat 时自动按“色号图纸”绘制：整格色块 + 格线压在色块上；showCodes 控制是否印色号。
+ */
+export function renderPatternArt(canvas, pattern, options = {}) {
+  const { width: w, height: h, cells } = pattern;
+  const palette = options.palette || [];
+  const background = options.background !== false;
+  const showCodes = !!options.showCodes;
+  const style = normalizeCellStyle(options.style || pattern.cell_style || 'bead');
+  const chart = options.chart === true || style === 'flat';
+  const maxDim = Math.max(w, h);
+  const target = options.size || 640;
+  let cell = options.cellSize || Math.max(3, Math.floor((target - 28) / maxDim));
+  cell = Math.max(2, Math.floor(cell));
+  const pad = background ? 28 : 4;
+  const gw = w * cell;
+  const gh = h * cell;
+  const cw = gw + pad * 2;
+  const ch = gh + pad * 2;
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+
+  if (background) {
+    ctx.fillStyle = PAPER_BG;
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.fillStyle = 'rgba(160, 126, 92, 0.18)';
+    for (let y = 11; y < ch; y += 18) {
+      const shift = (Math.floor((y - 11) / 18) % 2) * 9;
+      for (let x = 11 + shift; x < cw; x += 18) {
+        if (x < 20 || y < 20 || x > cw - 20 || y > ch - 20) {
+          ctx.beginPath();
+          ctx.arc(x, y, 1.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    // 卡片投影与边框
+    ctx.fillStyle = 'rgba(63, 42, 29, 0.16)';
+    roundRectPath(ctx, 12, 14, cw - 20, ch - 20, 20);
+    ctx.fill();
+    ctx.fillStyle = INK;
+    roundRectPath(ctx, 9, 9, cw - 18, ch - 18, 20);
+    ctx.fill();
+    ctx.fillStyle = CARD_BG;
+    roundRectPath(ctx, 12, 12, cw - 24, ch - 24, 17);
+    ctx.fill();
+    // 和纸胶带 + 小星星
+    ctx.save();
+    ctx.translate(42, 16);
+    ctx.rotate(-0.04);
+    ctx.fillStyle = 'rgba(226, 190, 128, 0.72)';
+    ctx.fillRect(-24, -7, 62, 16);
+    ctx.fillStyle = 'rgba(137, 94, 62, 0.35)';
+    ctx.fillRect(-24, 7, 62, 1.6);
+    ctx.restore();
+    drawStar(ctx, cw - 26, 24, 7, INK);
+    drawStar(ctx, cw - 38, 36, 2.6, INK);
+  }
+
+  const ox = pad;
+  const oy = pad + (background ? 2 : 0);
+
+  // 网格底纹（options.grid === false 时连底纹也不画，得到纯透明的豆子画面，供全息闪卡使用）
+  const grid = background || options.grid !== false;
+  if (grid) {
+    ctx.fillStyle = chart ? '#FFFDF8' : 'rgba(255, 250, 242, 0.55)';
+    ctx.fillRect(ox, oy, gw, gh);
+  }
+
+  // 网格线：豆子模式画在豆子底下；图纸模式（flat）压在色块上，另外加每 5 格计数线与外框
+  const drawGridLines = (over) => {
+    if (!grid || cell < 5) return;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = over ? 'rgba(63, 42, 29, 0.13)' : 'rgba(63, 42, 29, 0.09)';
+    ctx.beginPath();
+    for (let x = 0; x <= w; x++) {
+      if (over && x % BOARD === 0) continue;
+      ctx.moveTo(ox + x * cell + 0.5, oy);
+      ctx.lineTo(ox + x * cell + 0.5, oy + gh);
+    }
+    for (let y = 0; y <= h; y++) {
+      if (over && y % BOARD === 0) continue;
+      ctx.moveTo(ox, oy + y * cell + 0.5);
+      ctx.lineTo(ox + gw, oy + y * cell + 0.5);
+    }
+    ctx.stroke();
+    if (over) {
+      // 每 5 格一条稍深的计数线，方便数格子
+      ctx.strokeStyle = 'rgba(63, 42, 29, 0.28)';
+      ctx.beginPath();
+      for (let x = 5; x < w; x += 5) {
+        if (x % BOARD === 0) continue;
+        ctx.moveTo(ox + x * cell + 0.5, oy);
+        ctx.lineTo(ox + x * cell + 0.5, oy + gh);
+      }
+      for (let y = 5; y < h; y += 5) {
+        if (y % BOARD === 0) continue;
+        ctx.moveTo(ox, oy + y * cell + 0.5);
+        ctx.lineTo(ox + gw, oy + y * cell + 0.5);
+      }
+      ctx.stroke();
+    }
+    // 每 29 格的分板线
+    ctx.strokeStyle = over ? 'rgba(63, 42, 29, 0.55)' : 'rgba(63, 42, 29, 0.3)';
+    ctx.lineWidth = over ? 1.6 : 1.4;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    for (let x = BOARD; x < w; x += BOARD) {
+      ctx.moveTo(ox + x * cell + 0.5, oy);
+      ctx.lineTo(ox + x * cell + 0.5, oy + gh);
+    }
+    for (let y = BOARD; y < h; y += BOARD) {
+      ctx.moveTo(ox, oy + y * cell + 0.5);
+      ctx.lineTo(ox + gw, oy + y * cell + 0.5);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (over) {
+      ctx.strokeStyle = 'rgba(63, 42, 29, 0.62)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(ox + 0.8, oy + 0.8, gw - 1.6, gh - 1.6);
+    }
+  };
+
+  if (!chart) drawGridLines(false);
+
+  const colors = new Map();
+  const colorOf = (idx) => {
+    if (!colors.has(idx)) {
+      const hex = palette[idx]?.hex || '#CCCCCC';
+      colors.set(idx, { base: hex, rim: shadeHex(hex, -0.3), light: shadeHex(hex, 0.36), dark: shadeHex(hex, -0.5), code: palette[idx]?.code || '' });
+    }
+    return colors.get(idx);
+  };
+
+  for (let iy = 0; iy < h; iy++) {
+    for (let ix = 0; ix < w; ix++) {
+      const idx = cells[iy * w + ix];
+      if (idx === undefined || idx < 0) {
+        if (!chart && grid && cell >= 6) {
+          ctx.fillStyle = 'rgba(63, 42, 29, 0.1)';
+          ctx.beginPath();
+          ctx.arc(ox + ix * cell + cell / 2, oy + iy * cell + cell / 2, Math.max(0.8, cell * 0.055), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
+      if (chart) drawChartCell(ctx, ox + ix * cell, oy + iy * cell, cell, colorOf(idx), showCodes);
+      else drawPatternCell(ctx, ox + ix * cell, oy + iy * cell, cell, colorOf(idx), style, showCodes);
+    }
+  }
+
+  if (chart) drawGridLines(true);
+
+  return { cellSize: cell, width: cw, height: ch, originX: ox, originY: oy };
+}
+
+function drawStar(ctx, cx, cy, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const ang = (i * Math.PI) / 4;
+    const rad = i % 2 === 0 ? r : Math.max(1, r * 0.28);
+    const x = cx + Math.cos(ang) * rad;
+    const y = cy + Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+/* ------------------------------------------------------------------ */
+/* 下载与导出                                                           */
+/* ------------------------------------------------------------------ */
+
+export function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function safeFileName(name) {
+  return String(name || '拼豆图纸').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || '拼豆图纸';
+}
+
+export function exportPatternJson(pattern, palette) {
+  const counts = countsFromCells(pattern.cells, palette);
+  const data = {
+    app: 'pindou-paper',
+    version: 1,
+    title: pattern.title || '拼豆图纸',
+    description: pattern.description || '',
+    width: pattern.width,
+    height: pattern.height,
+    palette: 'pindou-272',
+    cell_style: normalizeCellStyle(pattern.cell_style || 'bead'),
+    cells: Array.from(pattern.cells),
+    counts: Object.fromEntries(counts.map((c) => [c.code, c.count])),
+    exported_at: new Date().toISOString(),
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+  downloadBlob(blob, `${safeFileName(pattern.title)}.pindou.json`);
+}
+
+/** 导出 PNG 时每格的像素大小：随倍率放大，同时限制单边不超过约 3800px，避免画布过大 */
+export function exportCellSize(width, height, scale = 1) {
+  const maxDim = Math.max(1, Number(width) || 1, Number(height) || 1);
+  const base = Math.max(9, Math.min(26, Math.floor(1860 / maxDim)));
+  const s = Math.max(1, Math.min(3, Math.round(Number(scale) || 1)));
+  const maxCell = Math.max(9, Math.floor(3800 / maxDim));
+  return Math.max(9, Math.min(maxCell, base * s));
+}
+
+/**
+ * 导出图纸 PNG。
+ * options: palette、scale(1/2/3 倍率)、showCodes(是否标注色号)、withFrame(是否带标题/统计/纸张底纹)
+ */
+export function exportPatternPng(pattern, options = {}) {
+  const palette = options.palette || [];
+  const w = pattern.width;
+  const h = pattern.height;
+  const maxDim = Math.max(w, h);
+  const scale = Math.max(1, Math.min(3, Math.round(Number(options.scale) || 1)));
+  const cellSize = exportCellSize(w, h, scale);
+  const showCodes = options.showCodes !== false;
+  const withFrame = options.withFrame !== false;
+  const style = normalizeCellStyle(options.style || pattern.cell_style || 'bead');
+  const tmp = document.createElement('canvas');
+  renderPatternArt(tmp, pattern, { cellSize, palette, background: withFrame, showCodes, style });
+  const baseName = `${safeFileName(pattern.title || '拼豆图纸')}_${w}x${h}${scale > 1 ? `_${scale}x` : ''}`;
+  if (!withFrame) {
+    tmp.toBlob((blob) => {
+      if (blob) downloadBlob(blob, `${baseName}_纯图纸.png`);
+    }, 'image/png');
+    return;
+  }
+  const margin = 46;
+  const headerH = 98;
+  const footerH = 64;
+  const final = document.createElement('canvas');
+  final.width = tmp.width + margin * 2;
+  final.height = tmp.height + headerH + footerH + margin;
+  const ctx = final.getContext('2d');
+  ctx.fillStyle = PAPER_BG;
+  ctx.fillRect(0, 0, final.width, final.height);
+  // 顶部标题
+  ctx.fillStyle = INK;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.font = '700 34px "LXGW WenKai", "KaiTi", "Microsoft YaHei", sans-serif';
+  const title = pattern.title || '拼豆图纸';
+  ctx.fillText(title.slice(0, 28), margin, margin + 28);
+  ctx.font = '500 20px "LXGW WenKai", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = 'rgba(63, 42, 29, 0.72)';
+  const stats = statsFromCells(pattern.cells);
+  const info = `${w}×${h} 格 · ${stats.beads} 颗豆子 · ${stats.colors} 个颜色 · ${boardsCount(w, h)} 块小板`;
+  ctx.fillText(info, margin, margin + 66);
+  ctx.textAlign = 'right';
+  ctx.font = '700 24px "LXGW WenKai", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#8C5A3C';
+  ctx.fillText('豆纸铺 · 拼豆色号图纸', final.width - margin, margin + 34);
+  ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
+  ctx.fillText(showCodes ? '按格取豆，拼好后盖烘焙纸中温熨烫' : '按颜色取豆，拼好后盖烘焙纸中温熨烫', final.width - margin, margin + 64);
+
+  ctx.drawImage(tmp, margin, margin + headerH);
+
+  // 底部说明
+  ctx.textAlign = 'left';
+  ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
+  ctx.fillText(showCodes ? '虚线为 29×29 小板分界；每个格子里的字母数字就是豆子的色号。' : '虚线为 29×29 小板分界；本图未标注色号，可对照豆仓里的用色清单。', margin, final.height - margin - 12);
+
+  final.toBlob((blob) => {
+    if (blob) downloadBlob(blob, `${baseName}_图纸.png`);
+  }, 'image/png');
+}
+
+export function parsePatternFile(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (err) {
+    throw new Error('这不是有效的图纸文件（JSON 解析失败）');
+  }
+  if (!data || typeof data !== 'object') throw new Error('图纸文件内容为空');
+  const width = Number(data.width);
+  const height = Number(data.height);
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 8 || height < 8 || width > 128 || height > 128) {
+    throw new Error('图纸尺寸需要在 8–128 格之间');
+  }
+  if (!Array.isArray(data.cells) || data.cells.length !== width * height) {
+    throw new Error('图纸格子数量与尺寸对不上');
+  }
+  const cells = data.cells.map((v) => Number(v));
+  if (cells.some((v) => !Number.isInteger(v) || v < -1 || v > 271)) {
+    throw new Error('图纸里出现了不认识的色号');
+  }
+  return {
+    title: String(data.title || '导入的图纸').slice(0, 60),
+    description: String(data.description || '').slice(0, 300),
+    tags: Array.isArray(data.tags) ? data.tags.join(',') : String(data.tags || ''),
+    cell_style: normalizeCellStyle(data.cell_style || 'bead'),
+    width,
+    height,
+    cells,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 照片 → 拼豆图纸                                                      */
+/* ------------------------------------------------------------------ */
+
+let _palCache = null;
+function paletteArrays(palette) {
+  if (_palCache && _palCache.ref === palette) return _palCache;
+  const n = palette.length;
+  const R = new Uint8Array(n);
+  const G = new Uint8Array(n);
+  const B = new Uint8Array(n);
+  const LR = new Float32Array(n);
+  const LA = new Float32Array(n);
+  const LB = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const [r, g, b] = hexToRgb(palette[i].hex);
+    R[i] = r;
+    G[i] = g;
+    B[i] = b;
+    const lab = rgbToLab(r, g, b);
+    LR[i] = lab[0];
+    LA[i] = lab[1];
+    LB[i] = lab[2];
+  }
+  _palCache = { ref: palette, n, R, G, B, LR, LA, LB };
+  return _palCache;
+}
+
+// sRGB → CIELAB（D65），用于“感知色差”匹配
+function rgbToLab(r, g, b) {
+  const lin = (v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const R = lin(r);
+  const G = lin(g);
+  const B = lin(b);
+  let x = (R * 0.4124564 + G * 0.3575761 + B * 0.1804375) / 0.95047;
+  let y = R * 0.2126729 + G * 0.7151522 + B * 0.072175;
+  let z = (R * 0.0193339 + G * 0.119192 + B * 0.9503041) / 1.08883;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  x = f(x);
+  y = f(y);
+  z = f(z);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+function nearestIndex(r, g, b, candidates, pal, perceptual = false) {
+  let best = candidates[0];
+  let bestD = Infinity;
+  if (perceptual) {
+    const [l0, a0, b0] = rgbToLab(r, g, b);
+    const { LR, LA, LB } = pal;
+    for (let k = 0; k < candidates.length; k++) {
+      const i = candidates[k];
+      const dl = l0 - LR[i];
+      const da = a0 - LA[i];
+      const db = b0 - LB[i];
+      // 人眼对明度更敏感，稍微加权明度分量
+      const d = dl * dl * 1.6 + da * da + db * db;
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+  const { R, G, B } = pal;
+  for (let k = 0; k < candidates.length; k++) {
+    const i = candidates[k];
+    const dr = r - R[i];
+    const dg = g - G[i];
+    const db = b - B[i];
+    const d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function clamp255(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+/**
+ * 把原图裁剪区域高质量缩小到目标画布：大倍率缩小时逐级减半，配合高质量插值避免丢线与摩尔纹。
+ */
+function drawImageHighQuality(ctx, image, sx, sy, sw, sh, dx, dy, dw, dh) {
+  const baseScale = Math.min(1, 1600 / Math.max(sw, sh, 1));
+  let cur = document.createElement('canvas');
+  cur.width = Math.max(1, Math.round(sw * baseScale));
+  cur.height = Math.max(1, Math.round(sh * baseScale));
+  let cctx = cur.getContext('2d');
+  cctx.imageSmoothingEnabled = true;
+  cctx.imageSmoothingQuality = 'high';
+  cctx.drawImage(image, sx, sy, sw, sh, 0, 0, cur.width, cur.height);
+  while (cur.width >= dw * 2 && cur.height >= dh * 2 && cur.width > 2 && cur.height > 2) {
+    const nw = Math.max(dw, Math.round(cur.width / 2));
+    const nh = Math.max(dh, Math.round(cur.height / 2));
+    const next = document.createElement('canvas');
+    next.width = nw;
+    next.height = nh;
+    const nctx = next.getContext('2d');
+    nctx.imageSmoothingEnabled = true;
+    nctx.imageSmoothingQuality = 'high';
+    nctx.drawImage(cur, 0, 0, cur.width, cur.height, 0, 0, nw, nh);
+    cur = next;
+    cctx = nctx;
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cur, 0, 0, cur.width, cur.height, dx, dy, dw, dh);
+}
+
+/**
+ * 把图片转成拼豆图纸。
+ * @param {HTMLImageElement|HTMLCanvasElement|ImageBitmap} image
+ * @param {object} opts width, height, palette, removeBg, tolerance, brightness, contrast, saturation, limitColors, dither, clarity, perceptual
+ *   clarity: 0 柔和 / 1 标准 / 2 清晰 / 3 极致清晰 PRO（2× 超采样，最接近原图）；perceptual: 是否使用 CIELAB 感知色差匹配
+ */
+export function photoToPattern(image, opts) {
+  const { palette, width: w, height: h } = opts;
+  if (!palette || !palette.length) throw new Error('色卡还没有加载好，请刷新页面重试');
+  const N = w * h;
+  const pal = paletteArrays(palette);
+
+  const iw = image.naturalWidth || image.videoWidth || image.width;
+  const ih = image.naturalHeight || image.videoHeight || image.height;
+  if (!iw || !ih) throw new Error('图片尺寸读取失败，换一张图片试试');
+  const scale = Math.max(w / iw, h / ih);
+  const sw = Math.min(iw, w / scale);
+  const sh = Math.min(ih, h / scale);
+  const sx = (iw - sw) / 2;
+  const sy = (ih - sh) / 2;
+
+  const r = new Float32Array(N);
+  const g = new Float32Array(N);
+  const b = new Float32Array(N);
+  const removed = new Uint8Array(N);
+
+  // 高精度降采样：先逐级减半把原图缩到工作画布（每格 K×K 像素），
+  // 再对每格做真正的面积平均；大幅缩小也不会丢细线、锯齿或整张发糊。
+  // 极致清晰 PRO 会由 create.js 传入约 2 倍格数，并用更高采样率（每格最多 12×12 采样点）让成图更贴近原图。
+  const proMode = (opts.clarity === undefined ? 1 : Number(opts.clarity) || 0) >= 3;
+  const K = Math.max(2, Math.min(proMode ? 12 : 10, Math.ceil((proMode ? 1600 : 720) / Math.max(w, h))));
+  const ww = w * K;
+  const wh = h * K;
+  const work = document.createElement('canvas');
+  work.width = ww;
+  work.height = wh;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  wctx.imageSmoothingEnabled = true;
+  wctx.imageSmoothingQuality = 'high';
+  wctx.fillStyle = '#FFFFFF';
+  wctx.fillRect(0, 0, ww, wh);
+  drawImageHighQuality(wctx, image, sx, sy, sw, sh, 0, 0, ww, wh);
+  const data = wctx.getImageData(0, 0, ww, wh).data;
+  const block = K * K;
+
+  for (let iy = 0; iy < h; iy++) {
+    for (let ix = 0; ix < w; ix++) {
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (let ky = 0; ky < K; ky++) {
+        let p = ((iy * K + ky) * ww + ix * K) * 4;
+        for (let kx = 0; kx < K; kx++) {
+          sr += data[p];
+          sg += data[p + 1];
+          sb += data[p + 2];
+          p += 4;
+        }
+      }
+      const i = iy * w + ix;
+      r[i] = sr / block;
+      g[i] = sg / block;
+      b[i] = sb / block;
+    }
+  }
+
+  // 取边缘平均色，用于纯色背景去除
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let edgeN = 0;
+  if (opts.removeBg) {
+    const sampleEdge = (x, y) => {
+      const i = y * w + x;
+      bgR += r[i];
+      bgG += g[i];
+      bgB += b[i];
+      edgeN++;
+    };
+    for (let x = 0; x < w; x++) {
+      sampleEdge(x, 0);
+      sampleEdge(x, h - 1);
+    }
+    for (let y = 1; y < h - 1; y++) {
+      sampleEdge(0, y);
+      sampleEdge(w - 1, y);
+    }
+    if (edgeN > 0) {
+      bgR /= edgeN;
+      bgG /= edgeN;
+      bgB /= edgeN;
+    }
+  }
+
+  const bright = (Number(opts.brightness) || 0) * 1.5;
+  const contrast = (Number(opts.contrast) || 0) * 1.7;
+  const cf = (259 * (contrast + 255)) / (255 * (259 - contrast));
+  const satF = Math.max(0, 1 + (Number(opts.saturation) || 0) / 50);
+
+  for (let i = 0; i < N; i++) {
+    let rr = r[i] + bright;
+    let gg = g[i] + bright;
+    let bb = b[i] + bright;
+    rr = (rr - 128) * cf + 128;
+    gg = (gg - 128) * cf + 128;
+    bb = (bb - 128) * cf + 128;
+    const lum = 0.299 * rr + 0.587 * gg + 0.114 * bb;
+    r[i] = clamp255(lum + (rr - lum) * satF);
+    g[i] = clamp255(lum + (gg - lum) * satF);
+    b[i] = clamp255(lum + (bb - lum) * satF);
+  }
+
+  if (opts.removeBg) {
+    const tol = Math.max(0, Number(opts.tolerance) || 0) * 2.6;
+    const tol2 = tol * tol;
+    const queue = new Int32Array(N);
+    let qh = 0;
+    let qt = 0;
+    const tryPush = (i) => {
+      if (removed[i]) return;
+      const dr = r[i] - bgR;
+      const dg = g[i] - bgG;
+      const db = b[i] - bgB;
+      if (dr * dr + dg * dg + db * db <= tol2) {
+        removed[i] = 1;
+        queue[qt++] = i;
+      }
+    };
+    for (let x = 0; x < w; x++) {
+      tryPush(x);
+      tryPush((h - 1) * w + x);
+    }
+    for (let y = 1; y < h - 1; y++) {
+      tryPush(y * w);
+      tryPush(y * w + w - 1);
+    }
+    while (qh < qt) {
+      const i = queue[qh++];
+      const x = i % w;
+      const y = (i - x) / w;
+      if (x > 0) tryPush(i - 1);
+      if (x < w - 1) tryPush(i + 1);
+      if (y > 0) tryPush(i - w);
+      if (y < h - 1) tryPush(i + w);
+    }
+  }
+
+  // 清晰度：前几档按格做反锐化（0 柔和 / 1 标准 / 2 清晰）；3 为 PRO 极致清晰，靠 2× 超采样还原原图，
+  // 这里只留极轻的保边锐化，避免把线条勾成生硬轮廓。clarity>=3 时不再叠加高锐化。
+  const clarity = opts.clarity === undefined ? 1 : Number(opts.clarity) || 0;
+  const sharp = clarity >= 3 ? 0.38 : clarity >= 2 ? 1.15 : clarity <= 0 ? -0.25 : 0.55;
+  if (Math.abs(sharp) > 0.01) {
+    const sr = r.slice();
+    const sg = g.slice();
+    const sb = b.slice();
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (removed[i]) continue;
+        let ar = 0;
+        let ag = 0;
+        let ab = 0;
+        let n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const j = yy * w + xx;
+            if (removed[j]) continue;
+            const wt = dx === 0 && dy === 0 ? 4 : dx === 0 || dy === 0 ? 2 : 1;
+            ar += sr[j] * wt;
+            ag += sg[j] * wt;
+            ab += sb[j] * wt;
+            n += wt;
+          }
+        }
+        if (!n) continue;
+        r[i] = clamp255(sr[i] + sharp * (sr[i] - ar / n));
+        g[i] = clamp255(sg[i] + sharp * (sg[i] - ag / n));
+        b[i] = clamp255(sb[i] + sharp * (sb[i] - ab / n));
+      }
+    }
+  }
+
+  const perceptual = !!opts.perceptual;
+  const allCandidates = Array.from({ length: pal.n }, (_, i) => i);
+  let candidates = allCandidates;
+  const limit = Number(opts.limitColors) || 0;
+  if (limit > 0 && limit < pal.n) {
+    // 先看整张图最喜欢用哪些颜色，再保留前 N 名进行二次匹配
+    const freq = new Uint32Array(pal.n);
+    const cache = new Map();
+    for (let i = 0; i < N; i++) {
+      if (removed[i]) continue;
+      const rr = Math.round(r[i]);
+      const gg = Math.round(g[i]);
+      const bb = Math.round(b[i]);
+      const key = (rr << 16) | (gg << 8) | bb;
+      let idx = cache.get(key);
+      if (idx === undefined) {
+        idx = nearestIndex(rr, gg, bb, allCandidates, pal, perceptual);
+        cache.set(key, idx);
+      }
+      freq[idx]++;
+    }
+    const chosen = allCandidates
+      .filter((i) => freq[i] > 0)
+      .sort((a, b2) => freq[b2] - freq[a])
+      .slice(0, limit);
+    if (chosen.length) candidates = chosen;
+  }
+
+  const cells = new Array(N).fill(-1);
+  if (opts.dither) {
+    // Floyd–Steinberg 误差扩散（蛇形扫描）
+    const er = new Float32Array(N);
+    const eg = new Float32Array(N);
+    const eb = new Float32Array(N);
+    for (let y = 0; y < h; y++) {
+      const ltr = y % 2 === 0;
+      for (let k = 0; k < w; k++) {
+        const x = ltr ? k : w - 1 - k;
+        const i = y * w + x;
+        if (removed[i]) continue;
+        const rr = clamp255(r[i] + er[i]);
+        const gg = clamp255(g[i] + eg[i]);
+        const bb = clamp255(b[i] + eb[i]);
+        const best = nearestIndex(rr, gg, bb, candidates, pal, perceptual);
+        cells[i] = best;
+        const dr = rr - pal.R[best];
+        const dg = gg - pal.G[best];
+        const db = bb - pal.B[best];
+        const dir = ltr ? 1 : -1;
+        const x1 = x + dir;
+        if (x1 >= 0 && x1 < w) {
+          const j = i + dir;
+          if (!removed[j]) {
+            er[j] += (dr * 7) / 16;
+            eg[j] += (dg * 7) / 16;
+            eb[j] += (db * 7) / 16;
+          }
+        }
+        if (y + 1 < h) {
+          const xa = x - dir;
+          if (xa >= 0 && xa < w) {
+            const j = i + w - dir;
+            if (!removed[j]) {
+              er[j] += (dr * 3) / 16;
+              eg[j] += (dg * 3) / 16;
+              eb[j] += (db * 3) / 16;
+            }
+          }
+          const j = i + w;
+          if (!removed[j]) {
+            er[j] += (dr * 5) / 16;
+            eg[j] += (dg * 5) / 16;
+            eb[j] += (db * 5) / 16;
+          }
+          if (x1 >= 0 && x1 < w) {
+            const j2 = i + w + dir;
+            if (!removed[j2]) {
+              er[j2] += (dr * 1) / 16;
+              eg[j2] += (dg * 1) / 16;
+              eb[j2] += (db * 1) / 16;
+            }
+          }
+        }
+      }
+    }
+  } else {
+    const cache = new Map();
+    for (let i = 0; i < N; i++) {
+      if (removed[i]) continue;
+      const rr = Math.round(r[i]);
+      const gg = Math.round(g[i]);
+      const bb = Math.round(b[i]);
+      const key = (rr << 16) | (gg << 8) | bb;
+      let idx = cache.get(key);
+      if (idx === undefined) {
+        idx = nearestIndex(rr, gg, bb, candidates, pal, perceptual);
+        cache.set(key, idx);
+      }
+      cells[i] = idx;
+    }
+  }
+
+  const stats = statsFromCells(cells);
+  return {
+    cells,
+    beads: stats.beads,
+    colors: stats.colors,
+    used: countsFromCells(cells, palette),
+    candidates: candidates.length,
+  };
+}
+
+/**
+ * 给编辑器和预览用的颜色缓存（按索引直接取 shade 变体）。
+ */
+export function makeColorBook(palette) {
+  const book = new Map();
+  return (idx) => {
+    if (!book.has(idx)) {
+      const hex = palette[idx]?.hex || '#CCCCCC';
+      book.set(idx, {
+        base: hex,
+        rim: shadeHex(hex, -0.3),
+        light: shadeHex(hex, 0.36),
+        dark: shadeHex(hex, -0.48),
+        code: palette[idx]?.code || '',
+        r: hexToRgb(hex),
+      });
+    }
+    return book.get(idx);
+  };
+}

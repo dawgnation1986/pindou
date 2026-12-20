@@ -1,0 +1,33 @@
+# 运行数据：数据库、密钥、会话、日志、用户上传/头像/封面、临时文件——绝不入库
+/storage/
+
+# 本地参考资料（体积大、并非项目源码）
+/闪卡.html
+
+# 本地工作记录 / 工具缓存
+/.workbuddy/
+.cache/
+*.log
+
+# 依赖与构建产物
+node_modules/
+/mobile/node_modules/
+/mobile/.expo/
+/mobile/dist/
+/mobile/web-build/
+/mobile/android/
+/mobile/ios/
+*.tsbuildinfo
+
+# 环境变量与密钥
+.env
+.env.*
+*.pem
+*.key
+
+# 系统与编辑器杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
