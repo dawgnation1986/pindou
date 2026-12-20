@@ -2987,6 +2987,11 @@ html[data-dark='1'] .cheat-stamp.is-clean {
   display: none;
 }
 
+/* 双重保险：收起态一定把开关行藏掉，只留小胶囊 */
+.ed-view-dock.is-collapsed .ed-view-toggles {
+  display: none;
+}
+
 .ed-view-toggles button {
   flex: none;
   display: inline-flex;

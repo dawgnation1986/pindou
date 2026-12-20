@@ -674,7 +674,7 @@ export async function renderEditor(root, ctx, rawId, query) {
               <button type="button" class="ed-view-dock-toggle" data-view-panel-toggle aria-expanded="true" aria-controls="ed-view-panel-body" title="画布显示开关：点这里展开 / 收起（图纸、色号、网格、标数、色序、高亮、预览成品）">
                 ${icon('sliders')}<span class="evd-label">画布显示</span><span class="evd-count" data-view-panel-state>0/7</span><span class="evd-caret" aria-hidden="true">${icon('chevronDown')}</span>
               </button>
-              <div class="ed-view-toggles" id="ed-view-panel-body" role="group" aria-label="画布显示开关">
+              <div class="ed-view-toggles" id="ed-view-panel-body" data-view-panel-body role="group" aria-label="画布显示开关">
                 <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
                 <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
                 <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
@@ -4408,7 +4408,7 @@ export async function renderEditor(root, ctx, rawId, query) {
           ? '点这里收起画布显示开关（图纸、色号、网格、标数、色序、高亮、预览成品）'
           : `展开画布显示开关（当前已开 ${onCount}/${VIEW_TOGGLE_KEYS.length} 项）`;
       }
-      const body = $('[data-view-panel-body]', panel);
+      const body = $('[data-view-panel-body]', panel) || panel.querySelector('.ed-view-toggles');
       if (body) body.hidden = !viewPanelOpen;
     }
   }
