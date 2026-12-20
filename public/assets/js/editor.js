@@ -20,7 +20,7 @@ import {
 import {
   countsFromCells, statsFromCells, boardsCount, defaultColorIndex,
   exportPatternJson, exportPatternPng, exportCellSize, inkFor, shadeHex, SERIES, BOARD,
-  drawPatternCell, drawGuideCell, CELL_STYLES, normalizeCellStyle,
+  drawPatternCell, drawGuideCell, CELL_STYLES, normalizeCellStyle, numberLabels, drawBeadNumber,
 } from './pixel.js';
 import { Collab } from './collab.js';
 import { copyText, inviteLinkFor, openShareModal, openPublishModal } from './share.js';
@@ -77,7 +77,7 @@ const MIRROR_MODES = ['off', 'h', 'v', 'hv'];
 const MIRROR_LABELS = { off: '对称', h: '左右', v: '上下', hv: '四向' };
 
 function loadViewPrefs() {
-  const prefs = { guide: true, codes: true, grid: true, preview: false, mirror: 'off' };
+  const prefs = { guide: true, codes: true, grid: true, preview: false, numbers: false, mirror: 'off' };
   try {
     const raw = JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}');
     Object.keys(prefs).forEach((k) => {
@@ -649,6 +649,7 @@ export async function renderEditor(root, ctx, rawId, query) {
               <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
               <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
               <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
+              <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
               <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
             </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
@@ -1320,6 +1321,27 @@ export async function renderEditor(root, ctx, rawId, query) {
     g.lineWidth = 1.6;
     g.strokeRect(ox, oy, gridW, gridH);
 
+    // 标数：给已经显示成豆子的格子叠加同色连块序号（预览成品时整张都标）
+    if (viewPrefs.numbers) {
+      const effCells = new Int32Array(total);
+      for (let i = 0; i < total; i++) effCells[i] = placed[i] ? beadIndexAt(i) : cells[i];
+      const labels = numberLabels(W, H, effCells);
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const rowBase = iy * W;
+        const y = oy + iy * cell;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const i = rowBase + ix;
+          if (!placed[i] && !previewAll) continue;
+          const idx = effCells[i];
+          const label = labels[i];
+          if (idx < 0 || !label) continue;
+          const col = palette[idx];
+          if (!col) continue;
+          drawBeadNumber(g, ox + ix * cell, y, cell, label, col.hex);
+        }
+      }
+    }
+
     // 对称模式的对称轴提示
     if (editable && cell >= 4) drawMirrorGuides(ox, oy, gridW, gridH);
 
@@ -1376,8 +1398,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       g.restore();
     }
 
-    // 空图纸的引导提示
-    if (statsSnapshot.beads === 0) {
+    // 空图纸的引导提示（空白画布上放下第一颗豆子后立刻消失）
+    if (statsSnapshot.beads === 0 && placedCount === 0) {
       const text = editable ? '从右边挑一个颜色，点一下画布开始拼吧' : '这张图纸还是空白的';
       g.font = '600 15px "LXGW WenKai", "Microsoft YaHei", sans-serif';
       g.textAlign = 'center';
@@ -1916,7 +1938,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     statsSnapshot.colors = stats.colors;
     usageCounts = countsFromCells(cells, palette);
     countsMap = new Map(usageCounts.map((c) => [c.index, c.count]));
+    const prevPlaced = placedCount;
     recountPlaced();
+    if (prevPlaced !== placedCount) requestDraw();
     updateProgressUI();
     updateHoverInfo();
     renderUsage();

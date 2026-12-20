@@ -653,10 +653,83 @@ export function drawPatternCell(g, x, y, cell, col, style = 'bead', showCode = f
 }
 
 /**
+ * 标数：给每颗豆子算出「同色连块序号」。
+ * 上下左右相邻且颜色索引相同的格子属于同一块，块内按从左上到右下（行优先）编号 1、2、3…
+ * 返回 Int32Array，0 表示空格 / 不编号。
+ */
+export function numberLabels(width, height, cells) {
+  const total = width * height;
+  const labels = new Int32Array(total);
+  if (!cells || !(total > 0)) return labels;
+  const queue = new Int32Array(total);
+  for (let start = 0; start < total; start++) {
+    const color = cells[start];
+    if (color === undefined || color === null || color < 0 || labels[start]) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    labels[start] = 1; // 先占位表示已访问
+    const members = [];
+    const push = (j) => {
+      if (!labels[j] && cells[j] === color) {
+        labels[j] = 1;
+        queue[tail++] = j;
+      }
+    };
+    while (head < tail) {
+      const i = queue[head++];
+      members.push(i);
+      const x = i % width;
+      const y = (i / width) | 0;
+      if (x > 0) push(i - 1);
+      if (x < width - 1) push(i + 1);
+      if (y > 0) push(i - width);
+      if (y < height - 1) push(i + width);
+    }
+    members.sort((a, b) => a - b);
+    for (let k = 0; k < members.length; k++) labels[members[k]] = k + 1;
+  }
+  return labels;
+}
+
+/**
+ * 在一颗豆子正中写序号：奶白描边 + 深墨 / 奶白字，深浅豆子上都能看清。
+ * cell < 7 像素时不画（太小会糊成点）。返回是否画出了数字。
+ */
+export function drawBeadNumber(g, x, y, cell, label, baseHex) {
+  if (!label || cell < 7) return false;
+  const text = String(label);
+  const base = baseHex || '#CCCCCC';
+  const cx = x + cell / 2;
+  const cy = y + cell / 2;
+  g.save();
+  let font = Math.max(5, cell * 0.44);
+  const maxW = cell * 0.8;
+  g.font = `800 ${font}px ${CODE_FONT}`;
+  const tw = g.measureText(text).width;
+  if (tw > maxW && tw > 0) font = Math.max(4, (font * maxW) / tw);
+  g.font = `800 ${font}px ${CODE_FONT}`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const ink = codeInkFor(base);
+  const halo = ink === '#3F2A1D' ? 'rgba(255, 251, 243, 0.94)' : 'rgba(46, 30, 16, 0.88)';
+  g.lineJoin = 'round';
+  g.lineWidth = Math.max(1.2, font * 0.32);
+  g.strokeStyle = halo;
+  const ty = cy + Math.max(0.4, font * 0.04);
+  g.strokeText(text, cx, ty);
+  g.fillStyle = ink;
+  g.fillText(text, cx, ty);
+  g.restore();
+  return true;
+}
+
+/**
  * 把图纸画成拼豆图（用于详情、预览、导出）。
- * options: { size, cellSize, background, showCodes, style, grid, chart }
+ * options: { size, cellSize, background, showCodes, style, grid, chart, numbers }
  * chart=true 时按“色号图纸”绘制：整格色块 + 格线压在色块上，showCodes 控制是否印色号；
  * 其余情况按 style 对应的豆子样式绘制（默认经典拼豆）。
+ * numbers=true 时在每颗豆子上叠加同色连块序号（不影响底下的豆子样式）。
  */
 export function renderPatternArt(canvas, pattern, options = {}) {
   const { width: w, height: h, cells } = pattern;
@@ -806,6 +879,19 @@ export function renderPatternArt(canvas, pattern, options = {}) {
       }
       if (chart) drawChartCell(ctx, ox + ix * cell, oy + iy * cell, cell, colorOf(idx), showCodes);
       else drawPatternCell(ctx, ox + ix * cell, oy + iy * cell, cell, colorOf(idx), style, showCodes);
+    }
+  }
+
+  if (options.numbers && !chart) {
+    const labels = numberLabels(w, h, cells);
+    for (let iy = 0; iy < h; iy++) {
+      for (let ix = 0; ix < w; ix++) {
+        const i = iy * w + ix;
+        const idx = cells[i];
+        const label = labels[i];
+        if (idx === undefined || idx < 0 || !label) continue;
+        drawBeadNumber(ctx, ox + ix * cell, oy + iy * cell, cell, label, colorOf(idx).base);
+      }
     }
   }
 

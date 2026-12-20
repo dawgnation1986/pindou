@@ -66,6 +66,7 @@ export async function renderCreate(root, ctx) {
     computing: false,
     showAllColors: false,
     style: 'bead',
+    showNumbers: false,
     autoPick: true,
   };
 
@@ -418,7 +419,7 @@ export async function renderCreate(root, ctx) {
         <section class="preview-card">
           <div class="pv-head">
             <div><span class="hand-tag">LIVE PREVIEW</span><h3>实时预览</h3></div>
-            <div class="pv-badges"><span class="pv-clarity" data-pv-clarity>标准清晰度</span><span class="pv-badge c1" data-pv-colors>— 色</span><span class="pv-badge c2" data-pv-beads>— 颗</span></div>
+            <div class="pv-badges"><span class="pv-clarity" data-pv-clarity>标准清晰度</span><span class="pv-badge c1" data-pv-colors>— 色</span><span class="pv-badge c2" data-pv-beads>— 颗</span><button type="button" class="pv-number-toggle" data-pv-numbers aria-pressed="false" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button></div>
           </div>
           <div class="pv-frame">
             <div class="pv-tape"></div>
@@ -476,6 +477,11 @@ export async function renderCreate(root, ctx) {
       }
     }
     $$('[data-style]', body).forEach((b) => b.classList.toggle('is-active', b.dataset.style === st.style));
+    const numBtn = $('[data-pv-numbers]', body);
+    if (numBtn) {
+      numBtn.classList.toggle('is-on', !!st.showNumbers);
+      numBtn.setAttribute('aria-pressed', st.showNumbers ? 'true' : 'false');
+    }
     const genBtn = $('[data-generate]', body);
     if (genBtn && !busySaving) {
       genBtn.disabled = st.computing;
@@ -574,6 +580,12 @@ export async function renderCreate(root, ctx) {
       const next = normalizeCellStyle(btn.dataset.style);
       if (next === st.style) return;
       st.style = next;
+      syncControls();
+      renderPreview();
+    });
+
+    $('[data-pv-numbers]', body)?.addEventListener('click', () => {
+      st.showNumbers = !st.showNumbers;
       syncControls();
       renderPreview();
     });
@@ -709,7 +721,7 @@ export async function renderCreate(root, ctx) {
       }
     } else {
       if (emptyEl) emptyEl.hidden = true;
-      renderPatternArt(canvas, { width: rw, height: rh, cells: r.cells }, { palette: state.palette, cellSize, background: false, style: st.style });
+      renderPatternArt(canvas, { width: rw, height: rh, cells: r.cells }, { palette: state.palette, cellSize, background: false, style: st.style, numbers: st.showNumbers });
     }
     $$('[data-style-prev]', body).forEach((cv) => {
       if (!cv.getContext) return;

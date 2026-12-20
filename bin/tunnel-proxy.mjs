@@ -22,6 +22,10 @@ const WEB_HOST = process.env.TUNNEL_WEB_HOST || '127.0.0.1';
 const WEB_PORT = Number(process.env.TUNNEL_WEB_PORT) || 8188;
 const WS_HOST = process.env.TUNNEL_WS_HOST || '127.0.0.1';
 const WS_PORT = Number(process.env.TUNNEL_WS_PORT) || 8081;
+// 默认按 HTTPS 隧道处理（Cloudflare / localhost.run 等）。纯 TCP 明文隧道（如 bore.pub）
+// 用 TUNNEL_FORCE_HTTPS=0 启动：不补 X-Forwarded-Proto: https，并把 /api/config 的 ws_url
+// 改写为当前 Host 同端口的 ws://Host/ws。
+const FORCE_HTTPS = process.env.TUNNEL_FORCE_HTTPS !== '0';
 
 const server = http.createServer((req, res) => {
   const headers = { ...req.headers };
@@ -31,12 +35,36 @@ const server = http.createServer((req, res) => {
   // 经隧道域名访问时对外一定是 HTTPS：部分隧道（如 localhost.run）不传或传错
   // X-Forwarded-Proto，这里统一补齐，后端才会返回同源 wss://域名/ws 且 Cookie 带 Secure。
   // 直接用 http://127.0.0.1:8190 本机访问时不改，避免影响本地调试。
-  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(headers.host || ''))) {
+  const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(headers.host || ''));
+  if (FORCE_HTTPS && !localHost) {
     headers['x-forwarded-proto'] = 'https';
   }
+  const plainConfig = !FORCE_HTTPS && (req.method === 'GET') && String(req.url || '').startsWith('/api/config');
+  if (plainConfig) headers['accept-encoding'] = 'identity';
   const proxyReq = http.request(
     { host: WEB_HOST, port: WEB_PORT, method: req.method, path: req.url, headers },
     (proxyRes) => {
+      if (plainConfig) {
+        const chunks = [];
+        proxyRes.on('data', (c) => chunks.push(c));
+        proxyRes.on('end', () => {
+          let body = Buffer.concat(chunks).toString('utf8');
+          try {
+            const json = JSON.parse(body);
+            json.ws_url = `ws://${headers.host}/ws`;
+            body = JSON.stringify(json);
+          } catch (err) {
+            /* 非 JSON 原样返回 */
+          }
+          const outHeaders = { ...proxyRes.headers };
+          delete outHeaders['content-encoding'];
+          delete outHeaders['transfer-encoding'];
+          outHeaders['content-length'] = Buffer.byteLength(body);
+          res.writeHead(proxyRes.statusCode || 200, outHeaders);
+          res.end(body);
+        });
+        return;
+      }
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(res);
     }

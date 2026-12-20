@@ -2869,3 +2869,41 @@ html[data-dark='1'] .cheat-stamp.is-clean {
     height: 13px;
   }
 }
+
+/* 标数：创建页实时预览 / 画室视图开关与豆子序号 */
+.pv-number-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  border: 1.8px solid var(--ink);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.1;
+  box-shadow: 0 2px 0 rgba(var(--ink-rgb), 0.16);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, transform 0.1s;
+}
+
+.pv-number-toggle .ico {
+  width: 14px;
+  height: 14px;
+}
+
+.pv-number-toggle:hover {
+  background: var(--cream-2);
+}
+
+.pv-number-toggle:active {
+  transform: translateY(1px);
+}
+
+.pv-number-toggle.is-on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--cream-1);
+}
