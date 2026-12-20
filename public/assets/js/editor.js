@@ -2,10 +2,12 @@
  * 画室编辑器：拼豆画布绘制、色板、保存进度、多人实时协作与聊天。
  *
  * 数据流：
- * - 本地 cells 数组是完整设计（图纸）颜色；每次涂改记成 [索引, 颜色] 的增量操作
+ * - 本地 cells 数组是完整设计（图纸）颜色；只有油漆桶改色/裁剪等设计改动才记成 [索引, 颜色] 的增量操作
  * - 云拼豆填色进度放在 placed 位图里：未填色的格子显示半透明图纸 + 底部色号，
  *   填完色的格子显示成拼好的豆子；进度以 set/clear 增量 POST /patterns/{id}/progress 保存
- * - 操作先进入 pending / pendingMarks 队列，防抖后落库
+ * - 错色豆子不改设计色：放到格子上、与图纸颜色不同的豆子记在 beadColors 覆盖表里（随进度一起保存），
+ *   右键/橡皮取下后覆盖消失，图纸原本的颜色（如 F18）立刻回来
+ * - 操作先进入 pending / pendingMarks / pendingTints 队列，防抖后落库
  * - 落库成功后由实时服务广播（或对方轮询拉到）给其他成员
  * - 所有修改都以服务端 SQLite 为权威，操作是“绝对值赋值 / 位操作”，重复应用结果一致
  */
@@ -47,6 +49,27 @@ function decodeProgressBits(b64, total) {
     if ((raw.charCodeAt(i >> 3) >> (i & 7)) & 1) bits[i] = 1;
   }
   return bits;
+}
+
+/** 错色豆子覆盖表：服务端 JSON（{格索引: 色号索引}）或对象 → Map；只收合法格与合法色号 */
+function decodeBeadColors(raw, total, paletteSize) {
+  const map = new Map();
+  let obj = raw;
+  if (typeof raw === 'string') {
+    if (!raw) return map;
+    try {
+      obj = JSON.parse(raw);
+    } catch (err) {
+      return map;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return map;
+  Object.keys(obj).forEach((k) => {
+    const i = Number(k);
+    const c = Number(obj[k]);
+    if (Number.isInteger(i) && i >= 0 && i < total && Number.isInteger(c) && c >= 0 && c < paletteSize) map.set(i, c);
+  });
+  return map;
 }
 
 /** 画布显示开关：图纸引导层（半透明色块+色号）、色号、网格、成品预览；存在本机 */
@@ -306,6 +329,8 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   // 云拼豆填色进度：0 = 还没填（显示半透明图纸 + 底部色号），1 = 已填色（画成拼好的豆子）
   let placed = decodeProgressBits(String(p.progress || ''), total);
+  // 错色豆子覆盖：格子 index -> 放上去的豆子颜色（覆盖不写入 cells，取下豆子后恢复图纸原本颜色）
+  let beadColors = decodeBeadColors(String(p.bead_colors || ''), total, palette.length);
   let progressRev = Number(p.progress_rev) || 0;
   let placedCount = 0;
   const viewPrefs = loadViewPrefs();
@@ -339,6 +364,8 @@ export async function renderEditor(root, ctx, rawId, query) {
   const pending = new Map();
   /** 还没提交的填色进度：格索引 -> 0/1 */
   const pendingMarks = new Map();
+  /** 还没提交的错色豆子覆盖：格索引 -> 色号索引（-1 表示去掉覆盖、回到图纸设计色） */
+  const pendingTints = new Map();
   const appliedOpIds = new Set();
   const undoStack = [];
   const redoStack = [];
@@ -387,6 +414,13 @@ export async function renderEditor(root, ctx, rawId, query) {
       });
     }
     return beadCache.get(idx);
+  };
+
+  /** 当前格子上实际放着的豆子颜色：错色覆盖优先，否则就是图纸设计色；都没有返回 -1 */
+  const beadIndexAt = (i) => {
+    const o = beadColors.get(i);
+    if (o !== undefined && palette[o]) return o;
+    return cells[i] >= 0 ? cells[i] : -1;
   };
 
   /** 统一读取请求里要带的票据字段 */
@@ -587,7 +621,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   const onBeforeUnload = (e) => {
     if (!isOwner || leaving || destroyed || !pattern.collab_enabled) return;
     const others = members.some((m) => m.clientId !== identity.clientId);
-    if (pending.size || pendingMarks.size || others) {
+    if (pending.size || pendingMarks.size || pendingTints.size || others) {
       try {
         flushBeacon();
       } catch (err) {
@@ -609,8 +643,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       /* 忽略 */
     }
     const others = members.filter((m) => m.clientId !== identity.clientId).length;
-    if (!others && !pending.size && !pendingMarks.size) return true;
-    if (!pattern.collab_enabled && !pending.size && !pendingMarks.size && !others) return true;
+    if (!others && !pending.size && !pendingMarks.size && !pendingTints.size) return true;
+    if (!pattern.collab_enabled && !pending.size && !pendingMarks.size && !pendingTints.size && !others) return true;
     // 离开前先把主人自己的改动送出去
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -780,7 +814,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     updateUndoUI();
     updateStepsUI();
     if (saveState === 'readonly') {
-      saveState = pending.size || pendingMarks.size ? 'dirty' : 'saved';
+      saveState = pending.size || pendingMarks.size || pendingTints.size ? 'dirty' : 'saved';
       updateSaveState();
     }
     requestDraw();
@@ -913,7 +947,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     } else if (readonlyCode === 'frozen') {
       restoreEditable();
       if (announce) toast('主人回来啦，画室已解冻，可以继续一起拼了', 'success', 3200);
-      if (pending.size || pendingMarks.size) scheduleFlush(220);
+      if (pending.size || pendingMarks.size || pendingTints.size) scheduleFlush(220);
     }
   }
 
@@ -1055,7 +1089,7 @@ export async function renderEditor(root, ctx, rawId, query) {
         const rowBase = iy * W;
         const cy = oy + iy * cell + cell / 2;
         for (let ix = ix0; ix <= ix1; ix++) {
-          if (cells[rowBase + ix] >= 0) continue;
+          if (cells[rowBase + ix] >= 0 || placed[rowBase + ix]) continue;
           g.beginPath();
           g.arc(ox + ix * cell + cell / 2, cy, r, 0, PI2);
           g.fill();
@@ -1063,7 +1097,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       }
     }
 
-    // 格子：未填色的格子画成半透明图纸（底部带色号）；填完色的格子画成拼好的豆子，色号随之消失
+    // 格子：已填色的格子画拼好的豆子（错色豆子用实际放上去的颜色，色号消失）；
+    // 未填色的格子按「图纸」开关画半透明图纸（设计色不变，底部色号受「色号」开关控制）
     const cellStyle = normalizeCellStyle(pattern.cell_style);
     const previewAll = viewPrefs.preview;
     const showGuide = viewPrefs.guide && !previewAll;
@@ -1073,11 +1108,17 @@ export async function renderEditor(root, ctx, rawId, query) {
       const y = oy + iy * cell;
       for (let ix = ix0; ix <= ix1; ix++) {
         const i = rowBase + ix;
+        const x = ox + ix * cell;
+        if (placed[i]) {
+          const beadIdx = beadIndexAt(i);
+          if (beadIdx < 0) continue;
+          drawPatternCell(g, x, y, cell, styleOf(beadIdx), cellStyle, false);
+          continue;
+        }
         const idx = cells[i];
         if (idx === undefined || idx < 0) continue;
-        const x = ox + ix * cell;
         const col = styleOf(idx);
-        if (previewAll || placed[i]) {
+        if (previewAll) {
           drawPatternCell(g, x, y, cell, col, cellStyle, false);
         } else if (showGuide) {
           drawGuideCell(g, x, y, cell, col, showCodes);
@@ -1654,9 +1695,11 @@ export async function renderEditor(root, ctx, rawId, query) {
     let n = 0;
     const byColor = new Map();
     for (let i = 0; i < total; i++) {
-      if (!placed[i] || cells[i] < 0) continue;
+      if (!placed[i]) continue;
+      // 格子上有豆子：按图纸设计色也有颜色，或是错色覆盖在原本空白的格子上
+      if (cells[i] < 0 && !beadColors.has(i)) continue;
       n++;
-      byColor.set(cells[i], (byColor.get(cells[i]) || 0) + 1);
+      if (cells[i] >= 0) byColor.set(cells[i], (byColor.get(cells[i]) || 0) + 1);
     }
     placedCount = n;
     placedByColor = byColor;
@@ -1710,10 +1753,11 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (stepsRedoBtn) stepsRedoBtn.disabled = !editable || !redoStack.length;
   }
 
-  /** 把一步操作概括成一句人话，显示在步骤面板里（颜色改动 + 填色/取下进度） */
+  /** 把一步操作概括成一句人话，显示在步骤面板里（颜色改动 + 填色/取下进度 + 错色豆子颜色） */
   function summarizeOps(rec) {
     const ops = Array.isArray(rec) ? rec : rec?.ops || [];
     const marks = Array.isArray(rec?.marks) ? rec.marks : [];
+    const tints = Array.isArray(rec?.tints) ? rec.tints : [];
     let erased = 0;
     const codes = new Map();
     let painted = 0;
@@ -1727,6 +1771,14 @@ export async function renderEditor(root, ctx, rawId, query) {
       const code = palette[after]?.code || `#${after}`;
       codes.set(code, (codes.get(code) || 0) + 1);
     });
+    const tintCodes = new Map();
+    tints.forEach((t) => {
+      const after = t[2];
+      if (after >= 0) {
+        const code = palette[after]?.code || `#${after}`;
+        tintCodes.set(code, (tintCodes.get(code) || 0) + 1);
+      }
+    });
     let filled = 0;
     let taken = 0;
     marks.forEach((m) => {
@@ -1739,10 +1791,15 @@ export async function renderEditor(root, ctx, rawId, query) {
       if (list.length <= 2) parts.push(list.map(([c, n]) => `${c} ×${n}`).join('、'));
       else parts.push(`${list[0][0]} 等 ${list.length} 色 · ${painted} 格`);
     }
+    if (tintCodes.size) {
+      const list = [...tintCodes.entries()].sort((a, b) => b[1] - a[1]);
+      if (list.length <= 2) parts.push(list.map(([c, n]) => `${c} ×${n}`).join('、'));
+      else parts.push(`${list[0][0]} 等 ${list.length} 色 · ${tints.length} 格`);
+    }
     if (erased) parts.push(`擦除 ${erased} 格`);
     if (filled) parts.push(`填上 ${fmtNum(filled)} 格`);
     if (taken) parts.push(`取下 ${fmtNum(taken)} 颗`);
-    return parts.join(' · ') || `改动 ${ops.length + marks.length} 格`;
+    return parts.join(' · ') || `改动 ${ops.length + marks.length + tints.length} 格`;
   }
 
   function renderSteps() {
@@ -1760,6 +1817,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       const touched = new Set();
       (rec.ops || []).forEach((o) => touched.add(o[0]));
       (rec.marks || []).forEach((m) => touched.add(m[0]));
+      (rec.tints || []).forEach((t) => touched.add(t[0]));
       const count = touched.size || 1;
       return `<div class="step-row ${isUndo ? '' : 'is-redo'}" data-step-seq="${rec.seq}" data-step-kind="${kind}">
         <span class="step-no">${rec.seq}</span>
@@ -1814,6 +1872,19 @@ export async function renderEditor(root, ctx, rawId, query) {
         changed++;
       }
     });
+    (rec.tints || []).forEach(([i, before, after]) => {
+      const cur = beadColors.has(i) ? beadColors.get(i) : -1;
+      if (onlyUntouched && cur !== after) {
+        skipped++;
+        return;
+      }
+      if (cur !== before) {
+        if (before < 0) beadColors.delete(i);
+        else beadColors.set(i, before);
+        pendingTints.set(i, before);
+        changed++;
+      }
+    });
     return { changed, skipped };
   }
 
@@ -1830,6 +1901,15 @@ export async function renderEditor(root, ctx, rawId, query) {
       if (placed[i] !== after) {
         placed[i] = after;
         pendingMarks.set(i, after);
+        changed++;
+      }
+    });
+    (rec.tints || []).forEach(([i, , after]) => {
+      const cur = beadColors.has(i) ? beadColors.get(i) : -1;
+      if (cur !== after) {
+        if (after < 0) beadColors.delete(i);
+        else beadColors.set(i, after);
+        pendingTints.set(i, after);
         changed++;
       }
     });
@@ -1854,7 +1934,9 @@ export async function renderEditor(root, ctx, rawId, query) {
   }
 
   function afterLocalChange(record) {
-    const stepCells = record ? (record.ops?.length || 0) + (record.marks?.length || 0) : 0;
+    const stepCells = record
+      ? (record.ops?.length || 0) + (record.marks?.length || 0) + (record.tints?.length || 0)
+      : 0;
     if (record && stepCells) {
       stepSeq++;
       record.seq = stepSeq;
@@ -1866,7 +1948,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
     updateUndoUI();
     renderSteps();
-    if (pending.size || pendingMarks.size) {
+    if (pending.size || pendingMarks.size || pendingTints.size) {
       setSaveState('dirty');
       scheduleFlush(500);
     }
@@ -1976,7 +2058,8 @@ export async function renderEditor(root, ctx, rawId, query) {
   }
 
   function pickColor(idx) {
-    const c = cells[idx];
+    // 吸管吸的是「画面上看到的颜色」：已填格可能是压在图上的错色豆子
+    const c = placed[idx] ? beadIndexAt(idx) : cells[idx];
     if (c === undefined || c < 0) {
       toast('这里是空格子，没有颜色可以吸哦', 'info', 1600);
       return;
@@ -2035,18 +2118,26 @@ export async function renderEditor(root, ctx, rawId, query) {
       afterLocalChange({ ops, marks });
       return;
     }
+    const tints = [];
     for (const i of region) {
       const before = cells[i];
       cells[i] = replacement;
       pending.set(i, replacement);
       ops.push([i, before, replacement]);
+      if (beadColors.has(i)) {
+        // 油漆桶改的是图纸设计色：压在格子上的错色豆子覆盖一并去掉，统一显示新设计色
+        const prevTint = beadColors.get(i);
+        beadColors.delete(i);
+        pendingTints.set(i, -1);
+        tints.push([i, prevTint, -1]);
+      }
       if (!placed[i]) {
         placed[i] = 1;
         pendingMarks.set(i, 1);
         marks.push([i, 0, 1]);
       }
     }
-    afterLocalChange({ ops, marks });
+    afterLocalChange({ ops, marks, tints });
   }
 
   function paintAt(idx, erase) {
@@ -2055,7 +2146,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (erase) {
       // 橡皮/右键：先「取下」已经填好的豆子，回到半透明图纸；同一笔里不重复改同一格
       if (stroke && stroke.marks.has(idx) && stroke.marks.get(idx).after === 0) return false;
-      if (before >= 0 && placed[idx]) {
+      if (placed[idx]) {
         placed[idx] = 0;
         pendingMarks.set(idx, 0);
         if (stroke) {
@@ -2063,10 +2154,21 @@ export async function renderEditor(root, ctx, rawId, query) {
           if (m) m.after = 0;
           else stroke.marks.set(idx, { before: 1, after: 0 });
         }
+        if (beadColors.has(idx)) {
+          // 取下的若是错色豆子：去掉覆盖，图纸原本的设计色（如 F18）立刻回来
+          const prevTint = beadColors.get(idx);
+          beadColors.delete(idx);
+          pendingTints.set(idx, -1);
+          if (stroke) {
+            const t = stroke.tints.get(idx);
+            if (t) t.after = -1;
+            else stroke.tints.set(idx, { before: prevTint, after: -1 });
+          }
+        }
         return true;
       }
       if (before < 0) return false;
-      // 还没填色的图纸格：擦掉这一格的图纸颜色（变成空格子）
+      // 还没放豆子的图纸格：擦掉这一格的图纸颜色（变成空格子）
       cells[idx] = -1;
       pending.set(idx, -1);
       if (stroke) {
@@ -2077,19 +2179,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       return true;
     }
     const after = tool.color;
-    let changed = false;
-    if (before !== after) {
-      cells[idx] = after;
-      pending.set(idx, after);
-      if (stroke) {
-        const rec = stroke.ops.get(idx);
-        if (rec) rec.after = after;
-        else stroke.ops.set(idx, { before, after });
-      }
-      changed = true;
-    }
-    // 画笔落到哪一格，哪一格就算「填好色」：半透明图纸 + 色号换成拼好的豆子
     if (!placed[idx]) {
+      // 往图纸格上放豆子：豆子颜色只记进覆盖表，绝不改写 cells 图纸设计色
       placed[idx] = 1;
       pendingMarks.set(idx, 1);
       if (stroke) {
@@ -2097,9 +2188,38 @@ export async function renderEditor(root, ctx, rawId, query) {
         if (m) m.after = 1;
         else stroke.marks.set(idx, { before: 0, after: 1 });
       }
-      changed = true;
+      if (before !== after || beadColors.has(idx)) {
+        const prev = beadColors.has(idx) ? beadColors.get(idx) : -1;
+        const next = before === after ? -1 : after;
+        if (next < 0) beadColors.delete(idx);
+        else beadColors.set(idx, next);
+        pendingTints.set(idx, next);
+        if (stroke) {
+          const t = stroke.tints.get(idx);
+          if (t) t.after = next;
+          else stroke.tints.set(idx, { before: prev, after: next });
+        }
+      } else {
+        // 与图纸同色：半透明引导格直接变豆子，不需要颜色覆盖
+      }
+      return true;
     }
-    return changed;
+    // 格子上已经有豆子：再涂色 = 换这颗豆子的颜色；涂回图纸设计色时去掉覆盖
+    const cur = beadIndexAt(idx);
+    if (cur === after) return false;
+    const prev = beadColors.has(idx) ? beadColors.get(idx) : -1;
+    const next = after === before ? -1 : after;
+    const same = (prev < 0 && next < 0) || prev === next;
+    if (same) return false;
+    if (next < 0) beadColors.delete(idx);
+    else beadColors.set(idx, next);
+    pendingTints.set(idx, next);
+    if (stroke) {
+      const t = stroke.tints.get(idx);
+      if (t) t.after = next;
+      else stroke.tints.set(idx, { before: prev, after: next });
+    }
+    return true;
   }
 
   function strokeLine(x0, y0, x1, y1, erase) {
@@ -2146,11 +2266,19 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (!hoverInfo) return;
     if (inGrid(hover.ix, hover.iy)) {
       const cellIndex = hover.iy * W + hover.ix;
-      const idx = cells[cellIndex];
-      const col = idx >= 0 ? palette[idx] : null;
+      const isPlaced = !!placed[cellIndex];
+      const colIdx = isPlaced ? beadIndexAt(cellIndex) : cells[cellIndex];
+      const col = colIdx >= 0 ? palette[colIdx] : null;
       if (col) {
-        const state = viewPrefs.preview ? '成品预览' : placed[cellIndex] ? '已拼好' : '待填色';
-        hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · <b>${esc(col.code)} ${esc(col.series_name)}</b> · ${state}`;
+        const state = viewPrefs.preview ? '成品预览' : isPlaced ? '已拼好' : '待填色';
+        let extra = '';
+        if (isPlaced && beadColors.has(cellIndex)) {
+          // 错色豆子：提示图纸原本的颜色，取下豆子就会恢复
+          const design = cells[cellIndex];
+          const dCode = design >= 0 && palette[design] ? `${esc(palette[design].code)} ${esc(palette[design].series_name)}` : '空格子';
+          extra = ` · 图纸原色 <b>${dCode}</b>（取下豆子恢复）`;
+        }
+        hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · <b>${esc(col.code)} ${esc(col.series_name)}</b> · ${state}${extra}`;
       } else {
         hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · 空格子`;
       }
@@ -2209,7 +2337,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       return;
     }
     const erase = tool.current === 'eraser' || e.button === 2;
-    stroke = { ops: new Map(), marks: new Map(), lastX: pt.ix, lastY: pt.iy, erase };
+    stroke = { ops: new Map(), marks: new Map(), tints: new Map(), lastX: pt.ix, lastY: pt.iy, erase };
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (err) {
@@ -2255,8 +2383,12 @@ export async function renderEditor(root, ctx, rawId, query) {
     s.marks.forEach((v, i) => {
       if (v.before !== v.after) marks.push([i, v.before, v.after]);
     });
-    if (ops.length || marks.length) {
-      afterLocalChange({ ops, marks });
+    const tints = [];
+    s.tints.forEach((v, i) => {
+      if (v.before !== v.after) tints.push([i, v.before, v.after]);
+    });
+    if (ops.length || marks.length || tints.length) {
+      afterLocalChange({ ops, marks, tints });
     } else {
       requestDraw();
     }
@@ -2348,7 +2480,7 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   async function flush() {
     if (saving || disposed || destroyed) return;
-    if (!pending.size && !pendingMarks.size) {
+    if (!pending.size && !pendingMarks.size && !pendingTints.size) {
       if (saveState === 'dirty') setSaveState('saved');
       return;
     }
@@ -2391,22 +2523,32 @@ export async function renderEditor(root, ctx, rawId, query) {
           return;
         }
       }
-      // 云拼豆填色进度：按 set / clear 增量提交，服务端按位合并后回传整幅位图
-      if (pendingMarks.size) {
-        const markEntries = [...pendingMarks.entries()];
+      // 云拼豆填色进度 + 错色豆子覆盖：合并成一批按 set / clear / colors 增量提交，服务端按位合并后回传整幅
+      if (pendingMarks.size || pendingTints.size) {
+        const idxSet = new Set();
+        pendingMarks.forEach((v, i) => idxSet.add(i));
+        pendingTints.forEach((v, i) => idxSet.add(i));
+        const markEntries = [...idxSet];
         for (let off = 0; off < markEntries.length; off += BATCH) {
           const chunk = markEntries.slice(off, off + BATCH);
+          const snap = chunk.map((i) => ({
+            i,
+            mark: pendingMarks.has(i) ? pendingMarks.get(i) : undefined,
+            tint: pendingTints.has(i) ? pendingTints.get(i) : undefined,
+          }));
           const set = [];
           const clear = [];
-          chunk.forEach(([i, v]) => {
-            if (v === 1) set.push(i);
-            else clear.push(i);
+          const colors = {};
+          snap.forEach(({ i, mark, tint }) => {
+            if (mark === 1) set.push(i);
+            else if (mark === 0) clear.push(i);
+            if (tint !== undefined) colors[i] = tint;
           });
           let mRes = null;
           let mErr = null;
           for (let attempt = 0; attempt < 3 && !mRes; attempt++) {
             try {
-              mRes = await api(`/patterns/${id}/progress`, { method: 'POST', body: { set, clear, ...authBody() } });
+              mRes = await api(`/patterns/${id}/progress`, { method: 'POST', body: { set, clear, colors, ...authBody() } });
             } catch (e) {
               mErr = e;
               if (e && (e.status === 401 || e.status === 403 || e.status === 400 || e.status === 422)) throw e;
@@ -2414,12 +2556,13 @@ export async function renderEditor(root, ctx, rawId, query) {
             }
           }
           if (!mRes) throw mErr || new Error('进度保存失败');
-          chunk.forEach(([i, v]) => {
-            if (pendingMarks.get(i) === v) pendingMarks.delete(i);
+          snap.forEach(({ i, mark, tint }) => {
+            if (mark !== undefined && pendingMarks.get(i) === mark) pendingMarks.delete(i);
+            if (tint !== undefined && pendingTints.get(i) === tint) pendingTints.delete(i);
           });
           if (mRes.progress !== undefined) {
             progressRev = Math.max(progressRev, Number(mRes.progress_rev) || 0);
-            applyProgressBits(String(mRes.progress));
+            applyProgressBits(String(mRes.progress), mRes.bead_colors === undefined ? undefined : String(mRes.bead_colors));
           }
           if (mRes.updated_at) lastSavedAt = Number(mRes.updated_at) || lastSavedAt;
           if (disposed || destroyed) {
@@ -2431,7 +2574,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       retryDelay = 800;
       saving = false;
       if (disposed) return;
-      if (pending.size || pendingMarks.size) {
+      if (pending.size || pendingMarks.size || pendingTints.size) {
         saveState = 'dirty';
         updateSaveState();
         scheduleFlush(160);
@@ -2487,7 +2630,7 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   function flushBeacon() {
     if (!editable || destroyed) return;
-    if (!pending.size && !pendingMarks.size) return;
+    if (!pending.size && !pendingMarks.size && !pendingTints.size) return;
     const post = (url, payload) => {
       const body = JSON.stringify(payload);
       let sent = false;
@@ -2512,14 +2655,18 @@ export async function renderEditor(root, ctx, rawId, query) {
       }
     };
     if (pending.size) post(`/api/patterns/${id}/ops`, opsPayload([...pending.entries()], randomId(24)));
-    if (pendingMarks.size) {
+    if (pendingMarks.size || pendingTints.size) {
       const set = [];
       const clear = [];
+      const colors = {};
       pendingMarks.forEach((v, i) => {
         if (v === 1) set.push(i);
         else clear.push(i);
       });
-      post(`/api/patterns/${id}/progress`, { set, clear, ...authBody() });
+      pendingTints.forEach((v, i) => {
+        colors[i] = v;
+      });
+      post(`/api/patterns/${id}/progress`, { set, clear, colors, ...authBody() });
     }
   }
 
@@ -2532,13 +2679,28 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   /* ----------------------------- 接收远端操作 ----------------------------- */
 
-  /** 用服务端回传的位图替换本地填色进度，并把还没提交的本地标记盖回最上面 */
-  function applyProgressBits(str) {
-    const next = decodeProgressBits(str, total);
-    pendingMarks.forEach((v, i) => {
-      if (i >= 0 && i < total) next[i] = v;
+  /** 用服务端回传的覆盖表替换本地错色豆子颜色，并把还没提交的本地覆盖盖回最上面 */
+  function applyBeadColors(raw) {
+    if (raw === undefined) return;
+    const next = decodeBeadColors(typeof raw === 'string' ? raw : raw, total, palette.length);
+    pendingTints.forEach((v, i) => {
+      if (i < 0 || i >= total) return;
+      if (v < 0) next.delete(i);
+      else next.set(i, v);
     });
-    placed = next;
+    beadColors = next;
+  }
+
+  /** 用服务端回传的位图替换本地填色进度，并把还没提交的本地标记盖回最上面；同时可带入覆盖表 */
+  function applyProgressBits(str, beadStr) {
+    if (str !== null && str !== undefined) {
+      const next = decodeProgressBits(str, total);
+      pendingMarks.forEach((v, i) => {
+        if (i >= 0 && i < total) next[i] = v;
+      });
+      placed = next;
+    }
+    if (beadStr !== undefined) applyBeadColors(beadStr);
     recountPlaced();
     requestDraw();
     requestStats();
@@ -2548,9 +2710,16 @@ export async function renderEditor(root, ctx, rawId, query) {
   function applyProgressMessage(msg) {
     if (!msg || disposed) return;
     if (msg.progress_rev !== undefined) progressRev = Math.max(progressRev, Number(msg.progress_rev) || 0);
-    if (msg.progress === undefined) return;
+    if (msg.progress === undefined) {
+      if (msg.bead_colors !== undefined) {
+        applyBeadColors(String(msg.bead_colors));
+        requestDraw();
+        requestStats();
+      }
+      return;
+    }
     const prev = placedCount;
-    applyProgressBits(String(msg.progress));
+    applyProgressBits(String(msg.progress), msg.bead_colors === undefined ? undefined : String(msg.bead_colors));
     const own = msg.clientId && msg.clientId === identity.clientId;
     if (!own && !msg.silent && placedCount !== prev) {
       const who = msg.actor?.name || '有成员';
@@ -2606,7 +2775,12 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
     if (meta && meta.progress !== undefined) {
       if (meta.progress_rev !== undefined) progressRev = Math.max(progressRev, Number(meta.progress_rev) || 0);
-      applyProgressBits(String(meta.progress));
+      applyProgressBits(
+        String(meta.progress),
+        meta.bead_colors === undefined ? undefined : String(meta.bead_colors)
+      );
+    } else if (meta && meta.bead_colors !== undefined) {
+      applyBeadColors(String(meta.bead_colors));
     }
     if (Number(revision) > rev) rev = Number(revision);
     requestDraw();
@@ -3302,24 +3476,29 @@ export async function renderEditor(root, ctx, rawId, query) {
   }
 
   function currentPattern() {
-    return { ...pattern, width: W, height: H, cells };
+    // 导出 / 闪卡用「当前成品」：已填格按实际豆子颜色（含错色豆子覆盖），未填格按图纸设计色
+    const merged = cells.slice();
+    for (let i = 0; i < total; i++) {
+      if (placed[i] && beadColors.has(i)) merged[i] = beadColors.get(i);
+    }
+    return { ...pattern, width: W, height: H, cells: merged };
   }
 
   /* ----------------------------- 一键填满（作弊补全） ----------------------------- */
 
   /** 一键填满前先把还没落库的本地改动保存好，避免「刚画的几格」被覆盖或漏算 */
   async function settlePendingBeforeFill() {
-    if (!pending.size && !pendingMarks.size) return true;
+    if (!pending.size && !pendingMarks.size && !pendingTints.size) return true;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
     await flush();
-    for (let k = 0; k < 24 && (saving || pending.size || pendingMarks.size); k++) {
+    for (let k = 0; k < 24 && (saving || pending.size || pendingMarks.size || pendingTints.size); k++) {
       await new Promise((r) => setTimeout(r, 150));
-      if (!saving && (pending.size || pendingMarks.size) && editable) await flush();
+      if (!saving && (pending.size || pendingMarks.size || pendingTints.size) && editable) await flush();
     }
-    return !pending.size && !pendingMarks.size && !saving;
+    return !pending.size && !pendingMarks.size && !pendingTints.size && !saving;
   }
 
   function applyAutoFillResult(res, before, self = false) {
@@ -3332,10 +3511,14 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
     pending.clear();
     pendingMarks.clear();
+    pendingTints.clear();
     if (res.progress !== undefined) {
       // 一键填满补出来的格子服务端已标记为已填色，画布上直接显示成拼好的豆子
       progressRev = Math.max(progressRev, Number(res.progress_rev) || 0);
       placed = decodeProgressBits(String(res.progress), total);
+    }
+    if (res.bead_colors !== undefined) {
+      beadColors = decodeBeadColors(String(res.bead_colors), total, palette.length);
     }
     if (saveTimer) {
       clearTimeout(saveTimer);

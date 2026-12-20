@@ -819,12 +819,12 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 
 - **设计色与填色进度分离**：`patterns.cells` 仍是完整设计（图纸目标色）；新增 **`patterns.progress`**（base64 位图，每格 1 bit：`1`=已填色/已拼成豆子，`0`=未填、显示图纸引导层）与 **`progress_rev`**（进度版本号）。这样封面、豆仓、广场、详情、闪卡、导出 PNG 全部沿用 `cells`，不受进度影响；导出永远是完整图纸/成品。
 - **默认全为待填色**：`progress` 默认 `''`（等同全 0），所以所有老图纸打开画室即呈「整张半透明图纸 + 底部色号」的填色底稿状态，符合「现在是一张图纸」的预期；`progress_rev` 与 `revision` 分离，填色不会触发 `CoverService::generate()` 和设计 ops 的 500 条滚动清理。
-- **填色即落笔**：画笔落到哪一格就把该格标为已填（同时颜色记为当前选中色，可顺手改色）；**橡皮 / 右键**采用两段语义——对已填格先「取下豆子」回到半透明图纸（保留图纸色），对还未填的图纸格再擦一次才把图纸色擦掉（`cells=-1`）；**油漆桶**同色点击把相连未填区域一次填满，异色则整片换色并全部标为已填（与旧「给相连同色区域换色」兼容）；**吸管**可从未填图纸格取色。画笔/油漆桶/橡皮都支持拖动连续操作。
+- **填色即落笔**：画笔落到哪一格就把该格标为已填；**画笔不再改写设计色 `cells`**——若当前选中的豆子颜色与图纸设计色不同（放错色），只把颜色记进进度层的错色覆盖表 `bead_colors`，图纸原本的设计色保持不变；**橡皮 / 右键**采用两段语义——对已填格先「取下豆子」并清掉覆盖，露出图纸原本设计色，对还未放豆子的图纸格再擦一次才把图纸设计色擦掉（`cells=-1`）；**油漆桶**同色点击把相连未填区域一次填满，异色则整片改图纸设计色并清掉这些格的错色覆盖、全部标为已填；**吸管**吸的是画面上看到的颜色（已填格取实际豆子色，未填格取图纸色）。画笔/油漆桶/橡皮都支持拖动连续操作。
 - **一键填满**：补出来的空格子服务端直接置进度位为 1（补完即已拼），旧图纸补进来的格子不再显示色号。
 
 ### 20.2 后端实现
 
-- `src/Db.php`：`patterns` 增量列 `progress TEXT NOT NULL DEFAULT ''`、`progress_rev INTEGER NOT NULL DEFAULT 0`。
+- `src/Db.php`：`patterns` 增量列 `progress TEXT NOT NULL DEFAULT ''`、`progress_rev INTEGER NOT NULL DEFAULT 0`、`bead_colors TEXT NOT NULL DEFAULT ''`（补丁新增，见 20.8）。
 - `src/PatternService.php`：
   - 位图辅助：`progressBytes($b64,$total)`（base64 解码并补/截到 `ceil(total/8)` 字节）、`setProgressBit(&$bytes,$i,$on)`（`$bytes[$i>>3]` 的 `1<<($i&7)` 位）、`countProgressBits($bytes,$total)`（末字节按 `total & 7` 掩码 + `v &= v-1` 计数）。
   - **`applyProgress($patternId,$input)`**：权限/封禁/冻结校验与 `applyOps` 一致（`access()['can_edit']`、`RoomService::isBanned`、`collab_frozen`），`RateLimiter::hit('ops:'.ip,600,60)`；读取 `set[]` / `clear[]` 索引（各 ≤ 6000，越界忽略，同一索引出现两次以 `clear` 后写为准），`BEGIN IMMEDIATE` 事务中在最新位图上置位/清位 → `UPDATE patterns SET progress=?, progress_rev=progress_rev+1, updated_at=?`；提交后 `Realtime::publish('pattern:'.$id, ['type'=>'progress','progress'=>完整 base64,'progress_rev','placed'=>已填数,'set','clear','clientId','actor'=>...])`；返回 `{progress, progress_rev, placed, set, clear, updated_at}`。**写入是幂等 set/clear 位操作**，多人同时填色由 SQLite 事务串行化，不依赖 op_id 去重。
@@ -842,9 +842,9 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 
 ### 20.4 画室交互、撤销与保存（`public/assets/js/editor.js`）
 
-- 状态：`placed = decodeProgressBits(p.progress, total)`（`Uint8Array`）、`progressRev`、`pendingMarks: Map<index,0|1>`（未提交进度）、`placedCount`、`placedByColor`；`placed` 只在 `cells[i] >= 0` 时计入进度（图纸色被擦掉的格子不算）。
-- 步骤记录扩展为 `{ ops: [[i,beforeColor,afterColor]], marks: [[i,beforePlaced,afterPlaced]] }`：`endStroke`/`doFill` 同时产出两数组；`summarizeOps` 追加「填上 N 格 / 取下 N 颗」；`revertRecord` / `reapplyRecord` 同时回滚/重放颜色与进度位；`renderSteps` 按格去重计数；撤销/重做/删除此步/撤到此处/恢复到此处都沿用同一记录；`afterLocalChange`、离开守卫、冻结恢复、`leaveGuard`、`settlePendingBeforeFill` 都以 `pending.size || pendingMarks.size` 判断未保存。
-- 保存 `flush()`：先照旧分批（6000）`POST /ops`；再把 `pendingMarks` 分批（6000）转成 `{set:[...], clear:[...]}` `POST /progress`，成功后移除已确认项并 `progressRev = max(progressRev, res.progress_rev)`、`applyProgressBits(res.progress)`（重解码服务端位图后把仍未提交的本地 marks 盖回去）；任一批失败沿用原有 401/403/frozen/room_locked 处理与退避重试；页面隐藏 / 卸载用 `flushBeacon()` 同时 keepalive 提交 ops 与 progress。
+- 状态：`placed = decodeProgressBits(p.progress, total)`（`Uint8Array`）、`beadColors = decodeBeadColors(p.bead_colors, total, palette.length)`（`Map<index, colorIndex>`，错色豆子覆盖）、`progressRev`、`pendingMarks: Map<index,0|1>`（未提交进度）、`pendingTints: Map<index,colorIndex|-1>`（未提交覆盖，-1=去掉覆盖）、`placedCount`、`placedByColor`；`placed` 只在 `cells[i] >= 0 || beadColors.has(i)` 时计入进度（图纸色被擦掉的格子不算）。`beadIndexAt(i)` 返回该格实际豆子色（覆盖优先，否则设计色）。
+- 步骤记录扩展为 `{ ops: [[i,beforeColor,afterColor]], marks: [[i,beforePlaced,afterPlaced]], tints: [[i,beforeOverride,afterOverride]] }`（`tints` 为 20.8 补丁新增，见下）：`endStroke`/`doFill` 同时产出这些数组；`summarizeOps` 追加「填上 N 格 / 取下 N 颗 / 覆盖色 ×N」；`revertRecord` / `reapplyRecord` 同时回滚/重放颜色、进度位与错色覆盖；`renderSteps` 按格去重计数；撤销/重做/删除此步/撤到此处/恢复到此处都沿用同一记录；`afterLocalChange`、离开守卫、冻结恢复、`leaveGuard`、`settlePendingBeforeFill` 都以 `pending.size || pendingMarks.size || pendingTints.size` 判断未保存。
+- 保存 `flush()`：先照旧分批（6000）`POST /ops`；再把 `pendingMarks ∪ pendingTints` 的索引分批（6000）转成 `{set:[...], clear:[...], colors:{...}}` `POST /progress`，成功后移除已确认项并 `progressRev = max(progressRev, res.progress_rev)`、`applyProgressBits(res.progress, res.bead_colors)`（重解码服务端位图与覆盖表后把仍未提交的本地 marks/tints 盖回去）；任一批失败沿用原有 401/403/frozen/room_locked 处理与退避重试；页面隐藏 / 卸载用 `flushBeacon()` 同时 keepalive 提交 ops 与 progress。
 - 接收：`onProgress(msg)` → `applyProgressMessage`（更新 `progressRev`、`applyProgressBits`、`recountPlaced`，非本人且非 silent 时弹 `showActivity('某某 填上了 N 格豆子 / 取下了 N 颗豆子')`）；`onReset(list, revision, meta)` → `applyReset` 在覆盖 `cells` 后若带 `meta.progress` 同步进度；自身回包同样走 `applyProgressBits`，幂等。
 - 统计与 UI：`refreshStats()` 增加 `recountPlaced()`、`updateProgressUI()`（顶栏胶囊 `已填 X / 总数` + 底部淡色进度条，满格加 `.is-done`）并调用 `updateHoverInfo()`；`renderUsage()` 每色显示「还差几颗」（填完显示 ✓ 并 `.is-done` 变淡），汇总行 `已填 X / Y 格 · N 色`；`renderCurrentColor()` 显示 `待填 K / 共 M` 或 `已填完 M`；悬停文案追加 `待填色 / 已拼好 / 成品预览`； `applyAutoFillResult` 接收 `res.progress` 直接更新 `placed` 并清空 `pendingMarks`。
 - 显示开关：`viewPrefs = {guide:true, codes:true, grid:true, preview:false}`，存 `localStorage['pindou_editor_view_v2']`；画布左上 `.ed-view-toggles` 四个按钮 `[data-view-toggle=guide|codes|grid|preview]`（`aria-pressed` + `.is-on`，`toggleView` 即时重绘并刷新悬停条）；`preview` 打开时忽略进度与引导层，整张按豆子样式渲染（只预览，不影响进度与保存）。
@@ -865,10 +865,35 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 ### 20.7 边界与注意
 
 - **进度位与图纸色解耦**：若远端把人已填的格子擦成空格（`cells=-1`），进度位不会自动清（该格不绘制、也不计入进度）；之后该格被重新上色时会直接显示为已填。属可接受的边界，若需严格清理可在远端 `op c=-1` 时顺带提交 `clear` 位。
+- **错色豆子覆盖（补丁，见 20.8）**：`bead_colors` 只在「放上去的豆子与图纸设计色不同」或「图纸格为空格却放了豆子」时才占一项，正常按图纸填对色不会增长（空串）。后端在 `clear` 位时自动删覆盖、被油漆桶/一键填满改写设计色的格子覆盖自动清空；`bead_colors` 随 `progress` 一起在 `detail` / `/ops`（仅进度版本变化时）/ 进度广播 / 重置广播 / 回包中整表传输。旧版画室把错色直接写进 `cells` 的历史数据（如正式库图纸 29 曾有两格被写成 A6）已用一次系统修复 op 还原为 F18（见 HANDOVER），新代码不会再产生此类数据。
 - **一键填满的撤销**：补全时写入的进度位不进入该步的 `marks`，撤销后格子回到空格（不绘制、不计入），重做后仍按已填显示。
 - **色号显示阈值**：格子小于约 20px（`cell*0.3 < 5.9`）时不画色号，只看半透明色块；放大或「适应画面」后自动出现，与「图纸底部色号」的定位一致。
 - **位图体积**：116×116 → 1,682 字节（base64 ≈ 2.3KB），232×146 → 4,234 字节（≈ 5.7KB），随 `detail`/广播/进度变化的轮询各传一次，本地无压力。
 - **预览成品** 只改画布渲染，不写入任何数据；开关是每台设备各自的本机偏好，不随房间同步。
 - `renderUsage()` 的 `.usage-rank` 不再使用（保留 CSS 无害）；`.ed-search-clear[hidden]` 必须显式 `display:none`，否则会覆盖原生 `hidden`。
+
+### 20.8 补丁：错色豆子不改写图纸设计色（2026-12-20）
+
+- **问题**：初版 `paintAt` 的画笔分支无论格子是否已填都把 `cells[idx]` 改成 `tool.color` 并记入 ops。于是往 F18 图纸格放一颗 A6 豆子时，设计色本身被永久改成 A6；右键「取下」只清进度位，露出的就是被改坏的 A6，而不是原来的 F18。油漆桶之外，任何「放错色豆子」都会污染图纸。
+- **修复思路**：严格遵守 20.1 的「`cells` 永远是设计色」——豆子的实际颜色与设计色不同时，单独记进进度层 `patterns.bead_colors`（JSON 对象 `{格索引: 色号索引}`，默认 `''`）。取下/撤销/重做只需增删覆盖，`cells` 始终不动。
+- **数据与后端（`Db.php` / `PatternService.php`）**：
+  - `Db::migrate()` 新增 `ensureColumn($pdo,'patterns','bead_colors',"TEXT NOT NULL DEFAULT ''")`；`detail()` 输出 `bead_colors`；`getOps()` 在回传 `progress` 的同一条件分支里回传 `bead_colors`；`autoFill()` / `applyProgress()` 的广播与回包都带 `bead_colors`。
+  - `decodeBeadColors($json)` 宽容解析（空串/非法 JSON → 空数组，只收 `i>=0 && c>=0`）；`encodeBeadColors($map)` 排序后用 `(object)` 强制 JSON 对象（空 → `''`）。
+  - `applyProgress()` 新增请求字段 `colors: { "格索引": 色号索引 }`（≤6000 项；`-1` = 去掉覆盖；色号非法 400「填色里出现了不存在的色号」；`set/clear/colors` 全空才 400「没有收到要保存的填色进度」）。事务里：置/清位 → 应用 `colors` → **对所有 `clear` 的索引自动 `unset($overrides[$i])`**（即使请求没带 `colors`，取下豆子也一定清覆盖）→ `UPDATE patterns SET progress=?, bead_colors=?, progress_rev=?, updated_at=?`；广播与回包追加 `bead_colors`（整表 JSON）与 `colors`（本次增量）。
+  - `autoFill()` 补全空白格时同步 `unset` 这些格子的覆盖（补全改的是设计色），把结果写回 `bead_colors` 并随 `reset` 广播/回包返回。
+  - 复制 / 复刻 / 新建走 `create()` 显式列插入，`bead_colors` 取默认空串，不继承进度与覆盖。
+- **画室（`editor.js`）**：
+  - `decodeBeadColors(raw,total,paletteSize)` 解析服务端 JSON；状态 `beadColors` 与 `pendingTints`；`beadIndexAt(i)` 取实际豆子色；绘制时已填格按 `beadIndexAt` 画豆子、未填格按 `cells` 画半透明图纸/豆子预览；空白格定位点跳过已填格。
+  - `paintAt`：未填格落笔 → 置已填（mark 0→1），仅当 `tool.color !== cells[idx]` 才写入/保留覆盖（与设计同色不写覆盖）；已填格换色 → 改覆盖或涂回设计色时删除覆盖；**不再写 `cells`/ops**。橡皮 / 右键对已填格 → 清已填位并删除覆盖（`pendingTints=-1`），设计色自然复现；对未放豆子的图纸格仍可擦成 `-1`（ops）。`doFill` 异色改设计色时清掉区域内覆盖并记 `tints`；同色填充仅标已填。
+  - 撤销记录扩展为 `{ ops, marks, tints: [[i, beforeOverride, afterOverride]] }`（`-1` 表示无覆盖），`revertRecord` / `reapplyRecord` / `summarizeOps` / `renderSteps` / `afterLocalChange` 全部接入；`summarizeOps` 对非空覆盖色追加「A6 ×N」，右键取下错色豆子显示「取下 N 颗」。
+  - 保存：`flush()` 把 `pendingMarks ∪ pendingTints` 的索引合并分批（6000），每批 `POST /progress {set, clear, colors}`；`flushBeacon()` 同步；所有「是否还有未保存改动」判断统一加 `pendingTints.size`。
+  - 接收：`applyProgressBits(str, beadStr)` 解码覆盖表并盖回 `pendingTints`；`applyProgressMessage` 在只收到 `bead_colors` 时也能更新；`applyReset` 处理 `meta.bead_colors`；`applyAutoFillResult` 清空 `pendingTints` 并接收 `res.bead_colors`。
+  - 展示与导出：`updateHoverInfo` 对已填且带覆盖的格子追加「图纸原色 F18 莓果红（取下豆子恢复）」；`pickColor` 吸实际豆子色；`recountPlaced` 计入「设计空格 + 覆盖」的豆子；`currentPattern()` 合并覆盖供 PNG / 闪卡导出当前成品颜色，`cells` 设计数据不变。
+- **协作（`collab.js`）**：`pollOnce()` 与 `syncProgressOnce()` 组装 `onProgress` 消息时透传 `bead_colors`（WS 广播由服务端原样转发）。
+- **验证**：
+  - 接口（隔离 8198）：**33/33 通过**——初始 `cells` 全 F18 且 `bead_colors=''`；`POST /progress {set:[5],colors:{5:5}}` 回包位=1、`bead_colors={"5":5}`、`placed=1`，详情 `cells[5]` 仍 154；`/ops?after=0` 与 `after_progress` 落后时回传覆盖表、版本一致时不重复传；`clear:[5]` 后位=0 且覆盖自动清空、`cells[5]` 仍 154；仅 `colors:{5:-1}` 可保存且豆子保留；非法色号 400、空提交 400；`ops` 改设计色不影响其它格覆盖；空白格放覆盖 → `auto-fill nearest` 补全后覆盖清空；复制件不继承进度与覆盖。
+  - 浏览器（隔离 8198/8098 + 无头 Chrome CDP 9334，8×8 全 F18 图纸）：**14/14 通过**——选 A6（index 5）点 F18 格 → 悬停「A6 奶油黄 · 已拼好 · 图纸原色 F18 莓果红（取下豆子恢复）」、服务端 `cells[5]=154`、`bead_colors={"5":5}`、位=1；右键取下 → 悬停回「F18 莓果红 · 待填色」、服务端 F18 / 覆盖空 / 位 0；再放 A6 → 撤销回 F18 未填 → 重做回 A6 已填且设计仍 F18；刷新后仍显示「A6 已拼好 · 图纸原色 F18」，右键取下仍恢复 F18；页面 0 报错。
+  - 正式库修复：图纸 29（像素小橘猫 · 复刻）复刻自图纸 5，比对确认 idx 972 / 1020 原设计均为 F18，被旧画笔误写为 A6；用一次性脚本（事务 + 标准 op 记录 + 重建封面 + `Realtime::publish` 通知）还原为 `[[972,154],[1020,154]]` 并将两格进度位清零、`progress_rev 15→16`、`revision 7→8`、`placed=117`；正式库其余图纸未动。
+- **注意**：此补丁后画笔不再改设计色，想改图纸本身的颜色请用**油漆桶**（整片改色）；错色豆子若想「变回正确颜色」可选中图纸色再点该格（或右键取下再按图纸色放上）。终端验证临时脚本、隔离副本与 Chrome profile 已清理，正式 8188/8081 全程运行。
 
 

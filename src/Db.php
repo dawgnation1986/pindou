@@ -251,6 +251,7 @@ SQL);
         // 云拼豆填色进度：base64 位图（每格 1 bit，1=已填/已拼，0=仍显示图纸引导层）
         self::ensureColumn($pdo, 'patterns', 'progress', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'patterns', 'progress_rev', 'INTEGER NOT NULL DEFAULT 0');
+        self::ensureColumn($pdo, 'patterns', 'bead_colors', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'collab_messages', 'sender_avatar', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'users', 'ban_reason', "TEXT NOT NULL DEFAULT ''");
         self::ensureColumn($pdo, 'users', 'banned_until', 'INTEGER NOT NULL DEFAULT 0');

@@ -243,6 +243,7 @@ export class Collab {
             patternId: this.patternId,
             progress: opsRes.progress,
             progress_rev: opsRes.progress_rev,
+            bead_colors: opsRes.bead_colors,
             placed: opsRes.progress_placed,
             silent: true,
           });
@@ -281,6 +282,7 @@ export class Collab {
           patternId: this.patternId,
           progress: res.progress,
           progress_rev: res.progress_rev,
+          bead_colors: res.bead_colors,
           placed: res.progress_placed,
           silent: true,
         });

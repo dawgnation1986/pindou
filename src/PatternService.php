@@ -418,6 +418,8 @@ final class PatternService
         // 云拼豆填色进度（base64 位图：1=已填色/已拼成豆子，0=未填、显示半透明图纸引导层）
         $out['progress'] = (string) ($p['progress'] ?? '');
         $out['progress_rev'] = (int) ($p['progress_rev'] ?? 0);
+        // 错色豆子覆盖：只记「这一格放上去的豆子颜色」，不改图纸设计色 cells（JSON：{格索引: 色号索引}）
+        $out['bead_colors'] = (string) ($p['bead_colors'] ?? '');
         $out['can_edit'] = $access['can_edit'];
         $out['is_owner'] = $role === 'owner';
         $out['role'] = $role;
@@ -967,6 +969,36 @@ final class PatternService
         $bytes[$bi] = chr($v);
     }
 
+    /** 错色豆子覆盖表：JSON 对象 {格索引: 色号索引}；空串/非法内容都视为空 */
+    private static function decodeBeadColors(string $json): array
+    {
+        $map = [];
+        if ($json === '') {
+            return $map;
+        }
+        $decoded = json_decode($json, true);
+        if (is_array($decoded)) {
+            foreach ($decoded as $k => $v) {
+                $i = (int) $k;
+                $c = (int) $v;
+                if ($i >= 0 && $c >= 0) {
+                    $map[$i] = $c;
+                }
+            }
+        }
+        return $map;
+    }
+
+    private static function encodeBeadColors(array $map): string
+    {
+        if (!$map) {
+            return '';
+        }
+        ksort($map);
+        $out = json_encode((object) $map, JSON_UNESCAPED_UNICODE);
+        return is_string($out) ? $out : '';
+    }
+
     private static function countProgressBits(string $bytes, int $total): int
     {
         $need = intdiv($total + 7, 8);
@@ -1032,7 +1064,30 @@ final class PatternService
                 $marks[$i] = 0;
             }
         }
-        if (!$marks) {
+        // 错色豆子覆盖：colors 里 {格索引: 色号}（-1 = 去掉覆盖，回到图纸设计色）
+        $rawColors = $input['colors'] ?? [];
+        if (!is_array($rawColors)) {
+            $rawColors = [];
+        }
+        if (count($rawColors) > 6000) {
+            Http::fail('这一批改动太多了，请分批保存');
+        }
+        $colorIn = [];
+        foreach ($rawColors as $k => $v) {
+            $i = (int) $k;
+            if ($i < 0 || $i >= $total) {
+                continue;
+            }
+            $c = (int) $v;
+            if ($c < 0) {
+                $colorIn[$i] = -1;
+            } elseif (Palette::validIndex($c)) {
+                $colorIn[$i] = $c;
+            } else {
+                Http::fail('填色里出现了不存在的色号');
+            }
+        }
+        if (!$marks && !$colorIn) {
             Http::fail('没有收到要保存的填色进度');
         }
         $clientId = substr(preg_replace('/[^A-Za-z0-9_\-]/', '', Http::str($input['client_id'] ?? '')) ?: '', 0, 64);
@@ -1057,12 +1112,27 @@ final class PatternService
             foreach ($marks as $i => $v) {
                 self::setProgressBit($bytes, $i, $v === 1);
             }
+            $overrides = self::decodeBeadColors((string) ($fresh['bead_colors'] ?? ''));
+            foreach ($colorIn as $i => $c) {
+                if ($c < 0) {
+                    unset($overrides[$i]);
+                } else {
+                    $overrides[$i] = $c;
+                }
+            }
+            // 取下豆子（clear）时一并清掉错色覆盖，图纸原本的设计色重新露出来
+            foreach ($marks as $i => $v) {
+                if ($v === 0) {
+                    unset($overrides[$i]);
+                }
+            }
+            $beadColors = self::encodeBeadColors($overrides);
             $progress = base64_encode($bytes);
             $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
             $now = App::now();
             Db::run(
-                'UPDATE patterns SET progress = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
-                [$progress, $progressRev, $now, $patternId]
+                'UPDATE patterns SET progress = ?, bead_colors = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
+                [$progress, $beadColors, $progressRev, $now, $patternId]
             );
             $pdo->exec('COMMIT');
         } catch (\Throwable $e) {
@@ -1086,6 +1156,8 @@ final class PatternService
             'progress' => $progress,
             'progress_rev' => $progressRev,
             'placed' => $placed,
+            'bead_colors' => $beadColors,
+            'colors' => $colorIn,
             'set' => $setList,
             'clear' => $clearList,
             'clientId' => $clientId,
@@ -1097,6 +1169,8 @@ final class PatternService
             'progress' => $progress,
             'progress_rev' => $progressRev,
             'placed' => $placed,
+            'bead_colors' => $beadColors,
+            'colors' => $colorIn,
             'set' => $setList,
             'clear' => $clearList,
             'updated_at' => $now,
@@ -1239,12 +1313,18 @@ final class PatternService
                 self::setProgressBit($bytes, (int) $op[0], true);
             }
             $progress = base64_encode($bytes);
+            // 补全出来的格子改的是图纸设计色，之前压在上面的错色豆子覆盖一并清掉
+            $overrides = self::decodeBeadColors((string) ($fresh['bead_colors'] ?? ''));
+            foreach ($ops as $op) {
+                unset($overrides[(int) $op[0]]);
+            }
+            $beadColors = self::encodeBeadColors($overrides);
             $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
             Db::run(
                 'UPDATE patterns SET cells = ?, revision = ?, beads = ?, colors_count = ?, auto_filled = 1,
                     auto_fill_at = CASE WHEN auto_filled = 1 THEN auto_fill_at ELSE ? END,
-                    progress = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
-                [$cellsJson, $newRevision, $beads, $colors, $now, $progress, $progressRev, $now, $patternId]
+                    progress = ?, bead_colors = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
+                [$cellsJson, $newRevision, $beads, $colors, $now, $progress, $beadColors, $progressRev, $now, $patternId]
             );
             Db::run(
                 'INSERT INTO pattern_ops (pattern_id, revision, op_id, actor_id, actor_name, actor_color, client_id, ops_json, created_at)
@@ -1277,6 +1357,7 @@ final class PatternService
             'progress' => $progress,
             'progress_rev' => $progressRev,
             'progress_placed' => self::countProgressBits($bytes, $total),
+            'bead_colors' => $beadColors,
             'clientId' => $clientId,
             'auto_filled' => true,
             'auto_fill_at' => (int) $updated['auto_fill_at'],
@@ -1298,6 +1379,7 @@ final class PatternService
             'auto_fill_at' => (int) $updated['auto_fill_at'],
             'progress' => $progress,
             'progress_rev' => $progressRev,
+            'bead_colors' => $beadColors,
             'updated_at' => $now,
             'cells' => array_values($cells),
         ];
@@ -1314,6 +1396,7 @@ final class PatternService
         $progress = ['progress_rev' => $progressRev];
         if ($after <= 0 || $afterProgress !== $progressRev) {
             $progress['progress'] = (string) ($p['progress'] ?? '');
+            $progress['bead_colors'] = (string) ($p['bead_colors'] ?? '');
             $progress['progress_rev'] = $progressRev;
         }
         if ($after <= 0) {
