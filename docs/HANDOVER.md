@@ -1,8 +1,8 @@
 # 豆纸铺 · 交接文档（HANDOVER）
 
 > 交接对象：后续维护者 / 运维。原理细节见 `docs/TECHNICAL.md`，本文聚焦「现在是什么状态、怎么用、坏了怎么修、还有哪些坑」。
-> 最近更新：第八轮迭代收尾（2026-12-20）：画室「色号图纸 / 豆子效果」双视图 + PNG 导出两种版式（拼豆为主、色号图纸辅助）+ 第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）+ GitHub 公开仓库与 `mobile/` Expo 安卓 App。
-> 服务状态：截至 2026-12-20 15:40，正式 8188 / 8081 未在运行（由项目主主动关闭，端口探测 closed）；需要时用 `D:\Pdou\start.bat` 重新启动，数据与代码均完好。
+> 最近更新：第九轮修订（2026-12-20 16:05）：按「云拼豆为主」——画室去掉色号图纸视图与画布色号，始终渲染立体拼豆效果（三档分级 + 近景离屏精灵缓存）；色号图纸改为「导出 PNG」里的独立打印版式（默认导出豆子效果）。此前：第八轮色号图纸视图 + 导出双版式、第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）、GitHub 公开仓库与 `mobile/` Expo 安卓 App。
+> 服务状态：正式 8188 / 8081 已于 2026-12-20 15:48 由项目主用 `start.bat` 启动，目前正在运行（Web PID 29992、实时协作 PID 20816，`/api/health` 正常）；本轮测试仅在隔离副本 `storage/tmp-e2e` 进行并已清理。
 
 ---
 
@@ -10,18 +10,25 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 正式站点 | `http://127.0.0.1:8188`（PHP 内置服务器，`public/router.php`）；**当前未运行**（2026-12-20 项目主侧关闭），`D:\Pdou\start.bat` 可一键重新拉起 |
-| 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`）；**当前未运行**，随 `start.bat` 启动 |
+| 正式站点 | `http://127.0.0.1:8188`（PHP 内置服务器，`public/router.php`）；**运行中**（2026-12-20 15:48 项目主启动，PID 29992，16:05 复核 `/api/health` ok） |
+| 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`）；**运行中**（PID 20816） |
 | 数据目录 | `D:\Pdou\storage`（`pindou.sqlite`、`secret.key`、`installed.lock`、`users\{用户名}_{id}_{注册时间}\...`、`logs\`、`sessions\`、`tmp\`） |
 | 是否已安装 | 是（`installed.lock` 存在；`/api/config` 返回 `installed:true`） |
-| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；`patterns` 15 张、`auto_filled=1` 为 0；第七轮已将 `storage/users/{id}` 迁移为命名目录 `demo_1_20261119-151539` 等 5 个。第七/八轮全部测试在隔离库完成，未写入正式库（`storage/pindou.sqlite` 663,552 字节，2026-12-20 15:10 更新记录） |
-| 临时测试产物 | 已清理：隔离实例（Web 8198 / WS 8098）、无头 Chrome（9333）、`storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/t8.mjs` 已删除；`storage/tmp` 为空。隔离服务与无头 Chrome 进程/端口已确认关闭 |
+| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；项目主 15:48 起有新增图纸（如 `pattern 31` 等，以库为准）；`storage/users/` 5 个命名目录（`demo_1_20261119-151539` 等）。第九轮测试只用只读拷贝，未写入正式库 |
+| 临时测试产物 | 已清理：隔离 Web（8198）、静态预览（8197）、无头 Chrome（9334）、`storage/tmp-e2e`、`public/__bead_check.html`、`public/__export_check.html`、`.cache/chrome-*` 与脚本已删除；`storage/tmp` 为空。隔离端口已确认关闭；正式 8188/8081 运行中 |
 | 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块通过；安卓 App `expo export --platform android` / `expo prebuild` / `expo-doctor 20/20` 通过 |
 | 公开仓库 | <https://github.com/dawgnation1986/pindou>（`main` 分支；`storage/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等已忽略） |
 | 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat` |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
-**第七、八轮新增/修复摘要（2026-12-19 晚 ～ 2026-12-20）**
+**第九轮修订摘要（2026-12-20，云拼豆主视觉）**
+
+1. **画室只画豆子，不印色号**：`editor.js` 移除 `viewMode` / `VIEW_MODE_KEY` / `chartAutoZoom` / `setViewMode` / `renderViewMode` / `.ed-viewmode` 按钮 / `V` 快捷键 / `drawChartCell` 导入 / `wrap.dataset.displayMode`；`resizeCanvas()` 首次固定 100%；`draw()` 单一豆子分支（底板 `#F9F2E6`、空格定位点、`drawPatternCell(..., false)`、豆子下方细格线 + 29 格虚线 + 外框、悬停浅色垫底 + 墨/红/虚线选框）；提示条「把一颗颗豆子拼上去 · …」，悬停时仍显示行列与色号名称。`enhance.css` 删除 `.ed-viewmode*`。
+2. **立体拼豆渲染（`pixel.js`）**：`drawPatternCell` 默认 `bead` 改三档——`<6.5px` 纯色圆豆；`6.5–<11px` 轻量圆豆 + 阴影 + 高光 + 孔；`>=11px` `paintRichBead()` 径向渐变豆身 + 外沿描边 + 高光片/弧形亮边/白点 + 穿孔（暗孔壁、纸色孔底、右下受光内壁、孔内阴影）+ 接触阴影，经 `richBeadSprite()` 0.5px 量化、2× 像素离屏精灵缓存（上限 2400，超出清空）。其余 7 种样式不变。
+3. **色号图纸改为导出专属**：`openPngDialog()` 版式值改为 `bead | chart`，默认「豆子效果」；选「色号图纸」才显示 `[data-png-codes-row]`（标注色号）复选；「色号图纸」文案为「单独做图纸：色块 + 色号 + 网格线，打印对照拼」。`renderPatternArt` / `exportPatternPng` 的 `chart` 只认 `options.chart === true || options.style === 'chart'`，`flat` 样式不再误走色号图纸而作为「像素方格」豆子样式导出；标题/副标题/底部说明/文件名（`…_豆子效果.png` / `…_图纸.png` / `…_纯…`）随版式切换。
+4. **验证与收尾**：只读拷贝正式库到 `storage/tmp-e2e`，隔离 Web 8198 + 无头 Chrome CDP 9334 烟测：`/studio/1`（48×48 小熊）无任何视图切换按钮与画布色号、缩放 100%、画布采样 6,391 色、放大 402% 后 5,577 色、悬停提示 `G16 焦糖棕`、橡皮点击后步骤徽标 1 / 「已保存」/ `/ops` revision 1→2、页面 0 报错；静态页截图走查 cell 96 / 15 / 11 / 8 / 6 与 chart cell 40 外观正常；无头浏览器导出 5 组组合 0 异常（豆子效果带框、色号图纸带/不带色号、2× 纯豆子效果、`flat` 样式豆子效果）。测试期间误停过一次正式服务（15:48 项目主已启动），已用 `bin\start-web.bat` 与 `bin\start-collab.bat` 立即恢复并复核 8188/8081 与 `/api/health`；临时文件与进程均已清理。
+
+**第七、八轮新增/修复摘要（2026-12-19 晚 ～ 2026-12-20）**（注：其中画室双视图与默认色号图纸导出已被第九轮取代，见上）
 
 1. **存储目录命名与访问隔离（第七轮）**：`storage/users/` 下用户目录改为 `{用户名}_{id}_{注册时间}`（如 `rain_11_20261219-155332`），旧的纯数字目录在首次连接数据库时一次性迁移并写 `storage/.userdirs_v2`；`storage/` 整目录（数据库、`secret.key`、原图/封面/头像、会话、日志）及 `/src`、`/bin`、`/docs`、隐藏文件等经 HTTP/HTTPS 一律 404（`public/router.php` 拦截 + `storage/.htaccess`、`storage/users/.htaccess` 兜底）；封面与头像只通过 `/media/cover/{token}.png`、`/media/avatar/{id}/{token}.png` 白名单令牌访问。目录命名与迁移集中在 `App::userDirName()` / `App::userDirCandidates()` / `App::userDirNameFor()`（`src/App.php`），删除用户时由 `Admin.php` 按候选目录一并清理。
 2. **全站路由过渡动画（第七轮）**：SPA 切换时为 `.route-view` 加 `is-ready` 触发 `pageReveal`（淡入 + 上浮 0.42s），顶部进度条同步；同一页面局部重绘不重播；`prefers-reduced-motion` 下瞬时完成；顶栏/按钮/卡片悬浮按压微交互统一。
@@ -210,9 +217,10 @@ D:\Pdou\stop.bat
 13. **作弊标记不可清除**：`auto_filled` 只增不减（含复制/复刻继承），没有「取消标记」接口与后台入口；老数据迁移后默认 `auto_filled=0` 会被视为手工。若业务上要允许申诉撤销，应新增管理员专用接口并同步广播 `meta`/`reset`。
 14. **闪卡是纯前端生成**：`card.js` 依赖画室/详情页已加载的 `pattern.cells` 与 `state.palette`，HTML 内嵌画面是 `data:image/png;base64`（体积随图纸尺寸增长，常规 60–130KB；100×100 约 300KB+）；卡面标题/简介按长度自动省略，字体回退到 `KaiTi` / `Microsoft YaHei`（缺字时浏览器回退），不是服务端出图；PNG 闪卡固定 1080×1512，不与成品 PNG 导出的 1×/2×/3× 尺寸联动。导出后不能从服务端重新渲染旧卡面（无存档），只能重新导出。
 15. **一键填满的广播为全量 `reset`**：为了让所有客户端一次到位，`autoFill()` 广播整张 `cells` 数组（万格级 JSON），在线房间人数很多时会瞬时放大大消息体积；轮询客户端则在下次 `/ops` 拿全量。当前定位为小房间协作，如要支撑几十人房间可改为增量 op + 客户端比较。
-16. **色号图纸的小格可读性**：色号只在 `cell >= 9` 且自适应字号 `>= 6.1px` 时绘制（约 14px 格宽以下自动只留色块），这是有意的取舍而非缺陷；默认进画室会按 22px 最小格宽自动放大，但用户点「适应画面」或手动缩小后仍会隐藏。若以后要求「任何缩放下都显示色号」，需要给色号做像素字形（点阵）而不是靠 Canvas `fillText` 缩放。PNG 导出每格最小 9px（受 3800px 单边上限约束时可能更小），大图关闭「标注色号」或提高倍率即可。色号图纸视图只是显示层，`cells`、样式、封面、闪卡都不受影响；`wrap.dataset.displayMode` 不能改名为 `dataset.viewMode`（会覆盖画布按钮的 `data-view-mode` 属性）。
+16. **色号图纸已移出画室，仅作导出打印版式**：第九轮起画室不再有「色号图纸视图」（`viewMode` / `.ed-viewmode` / `V` 快捷键 / `wrap.dataset.displayMode` 均已删除），画布只渲染立体拼豆、不印色号；要色号图纸请在「导出 PNG」里把版式切到「色号图纸」（默认是「豆子效果」）。导出色号仍在 `cell >= 9` 且自适应字号 `>= 6.1px` 时绘制（约 14px 格宽以下自动只留色块），大图关闭「标注色号」或提高倍率即可。若以后要求小格也显示色号，需要给色号做像素字形（点阵）而不是靠 Canvas `fillText` 缩放（PNG 导出每格最小 9px，受 3800px 单边上限约束时可能更小）。色号图纸只是导出渲染分支，`cells`、样式、封面、闪卡都不受影响。
 17. **安卓 App 未真机实测**：`mobile/` 仅通过 Metro 打包、prebuild 配置展开与 expo-doctor 检查，真机上的 WebView 导出桥（blob → base64 → 缓存 → 系统分享）、`<input type=file>` 选图、触屏手势与启动图/自适应图标观感尚未验证；本机没有 Android SDK / 模拟器，首次 `npm run run:android` 或 EAS 构建后请按 `mobile/README.md` 清单走一遍。App 是纯 WebView 壳，不内置站点，电脑关机/地址变化就打不开；安卓 9+ 默认禁止明文 HTTP，已在 `expo-build-properties` 打开 `usesCleartextTraffic`（仅适合局域网/调试，公网请上 HTTPS）。闪卡 HTML 导出后在 App 内点击会交系统浏览器或其他应用打开。`npm audit` 对 Expo 依赖链提示 3 个 moderate 告警，未处理。
 18. **局域网暴露面**：`bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 会把 8188/8081 监听到 `0.0.0.0`（供同 Wi-Fi 手机访问），同一局域网内任何设备都能访问站点与实时服务，且无 HTTPS；公共 Wi-Fi 下不要使用，用完改回 `start.bat` / `bin\start-*.bat`（仅 127.0.0.1）。Windows 防火墙首次会弹窗要求放行。
+19. **立体拼豆的渲染开销与精灵缓存**：`pixel.js` 画豆子按格宽三档——`< 6.5px` 纯圆点、`6.5–11px` 轻量圆豆（阴影 + 高光 + 孔）、`≥ 11px` 精细立体豆（径向渐变豆身 + 柔光高光 + 孔壁/孔环受光），近景按 `${base}|${rim}|${q}`（`q` 量化到 0.5px）缓存到离屏 canvas `BEAD_SPRITES`，上限 `BEAD_SPRITE_LIMIT = 2400` 个，超出即 `clear()` 重建（换样式/换色/再缩放时会重新生成）。低端机超大面积画布高倍放大首次绘制可能有一两帧卡顿；若以后要优化，可调大上限或改为 LRU 淘汰。`flat` 样式（像素方格）现在就是普通豆子样式，不再与色号图纸联动；画布初始缩放固定 100%（不再自动放大到 22px 格宽）。
 
 ---
 
@@ -258,8 +266,9 @@ D:\Pdou\stop.bat
 
 ## 8. 交接检查表
 
-- [ ] 正式服务 8188 / 8081 在 2026-12-20 15:40 处于停止状态（项目主侧关闭）；重新启动请运行 `D:\Pdou\start.bat`，数据与代码完好。
-- [x] 第七、八轮验证全部在隔离实例（8198 / 8098）+ 无头 Chrome（CDP）完成，各 48/48 通过；控制台 0 报错；脚本（`t7.mjs`、`t8.mjs`）、隔离库 `storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/*` 已清理，隔离端口与 Chrome 进程已关闭；正式库与正式服务未受测试污染。
+- [x] 正式服务 8188（127.0.0.1，PID 29992）与实时协作 8081（127.0.0.1，PID 20816）当前运行中，`/api/health` 返回 `{"ok":true,"service":"豆纸铺"}`；此前第九轮测试中误停过一次，已用 `bin\start-web.bat` / `bin\start-collab.bat` 重启并核对。重新启动请运行 `D:\Pdou\start.bat`，数据与代码完好。
+- [x] 第九轮验证在隔离实例（8198 / 无头 Chrome CDP 9334）+ 只读拷贝的正式库 `storage/tmp-e2e` 完成：`/studio/1`（48×48）无任何视图切换按钮与画布色号、初始缩放 100%、画布采样 6,391 色、放大到 402% 后 5,577 色、悬停提示「第 24 行 · 第 25 列 · G16 焦糖棕」、橡皮点击后步骤徽标 1 / 「已保存」/ `/ops` revision 1→2、页面 0 报错；静态度图走查近景/中景/极小格、色号图纸、`flat` 像素方格均正常；导出回归 5 组文件名正确（豆子效果 / 色号图纸 / 关色号 / 2× 纯豆子效果 / flat 样式）；临时脚本、截图、`tmp-e2e` 与隔离进程均已清理、隔离端口已关闭，正式库未被写入。
+- [x] 第七、八轮验证全部在隔离实例（8198 / 8098）+ 无头 Chrome（CDP）完成，各 48/48 通过；控制台 0 报错；脚本（`t7.mjs`、`t8.mjs`）、隔离库 `storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/*` 已清理，隔离端口与 Chrome 进程已关闭；正式库与正式服务未受测试污染。全量语法检查通过（26 PHP + 17 JS，本轮改动的 `pixel.js` / `editor.js` 已 `node --check`）。
 - [x] 全量语法检查通过（26 PHP + 17 JS）；安卓 App `expo export --platform android`（638 模块）、`expo prebuild --platform android`（Manifest 含 `usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页 `#FFF9EF`）、`expo-doctor` 20/20 通过，验证用 `mobile/android` 与 `mobile/dist` 已删除。
 - [x] GitHub 公开仓库已推送（<https://github.com/dawgnation1986/pindou>，`main`）；`.gitignore` 已排除 `storage/`、`node_modules/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等；提交前用 `git status` / `git ls-files` 复核不包含任何密钥、数据库、用户文件或访问令牌。
 - [x] 历史回归（第六轮及更早）：接口回归 18/18、页面端到端 67 项通过（1 项仅为格式断言差异）、第四轮全新隔离库接口 76/76；PRO 还原度 MAE 9.57 → 5.18；各轮桌面 + 手机截图走查控制台 0 报错（详见 `docs/TECHNICAL.md` 第 16 节）。

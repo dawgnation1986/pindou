@@ -16,7 +16,7 @@ import {
 import {
   countsFromCells, statsFromCells, boardsCount, defaultColorIndex,
   exportPatternJson, exportPatternPng, exportCellSize, inkFor, shadeHex, SERIES, BOARD,
-  drawPatternCell, drawChartCell, CELL_STYLES, normalizeCellStyle,
+  drawPatternCell, CELL_STYLES, normalizeCellStyle,
 } from './pixel.js';
 import { Collab } from './collab.js';
 import { copyText, inviteLinkFor, openShareModal, openPublishModal } from './share.js';
@@ -24,11 +24,6 @@ import { openFlashcardExport } from './card.js';
 
 const PI2 = Math.PI * 2;
 const MAX_UNDO = 60;
-// 画布显示方式：色号图纸（色块 + 色号，默认）/ 豆子效果（按当前豆子样式预览）
-const VIEW_MODE_KEY = 'pindou_editor_view';
-// 色号图纸默认至少放大到这么宽的格子，保证每格色号看得清（字号约 cell*0.36）
-const CHART_MIN_CELL = 22;
-const CHART_MAX_AUTO_ZOOM = 2.5;
 
 /* ------------------------------------------------------------------ */
 /* 小工具                                                               */
@@ -286,12 +281,6 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   const tool = { current: 'pencil', color: defaultColorIndex(cells, palette), zoom: 1, panX: 0, panY: 0 };
   const view = { W: 0, H: 0, cell: 16, fit: 16, ox: 0, oy: 0 };
-  let viewMode = 'chart';
-  try {
-    if (localStorage.getItem(VIEW_MODE_KEY) === 'bead') viewMode = 'bead';
-  } catch (err) {
-    /* 忽略隐私模式 */
-  }
   const hover = { ix: -1, iy: -1 };
   let dpr = Math.min(2, window.devicePixelRatio || 1);
 
@@ -417,11 +406,7 @@ export async function renderEditor(root, ctx, rawId, query) {
 
         <main class="ed-stage">
           <div class="ed-canvas-wrap" data-canvas-wrap data-tool="pencil">
-            <canvas data-bead-canvas aria-label="拼豆图纸画布：${esc(pattern.title)}"></canvas>
-            <div class="ed-viewmode" role="group" aria-label="画布显示方式">
-              <button type="button" data-view-mode="chart" class="${viewMode === 'chart' ? 'is-active' : ''}" aria-pressed="${viewMode === 'chart' ? 'true' : 'false'}" title="色号图纸：每格色块 + 色号，对照取豆最清楚（快捷键 V）">${icon('grid')} 色号图纸</button>
-              <button type="button" data-view-mode="bead" class="${viewMode === 'bead' ? 'is-active' : ''}" aria-pressed="${viewMode === 'bead' ? 'true' : 'false'}" title="豆子效果：按图纸的豆子样式预览成品（快捷键 V）">${icon('palette')} 豆子效果</button>
-            </div>
+            <canvas data-bead-canvas aria-label="拼豆画布：${esc(pattern.title)}"></canvas>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
             <div class="ed-activity" data-activity hidden></div>
             <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除</div>
@@ -483,7 +468,6 @@ export async function renderEditor(root, ctx, rawId, query) {
   const $root = root;
   const canvas = $('[data-bead-canvas]', $root);
   const wrap = $('[data-canvas-wrap]', $root);
-  wrap.dataset.displayMode = viewMode;
   const g = canvas.getContext('2d');
   const cursorsHost = $('[data-cursors]', $root);
   const activityEl = $('[data-activity]', $root);
@@ -911,41 +895,6 @@ export async function renderEditor(root, ctx, rawId, query) {
     return Math.max(2, Math.min(34, (view.W - padX * 2) / W, (view.H - padY * 2) / H));
   }
 
-  /** 色号图纸视图的初始缩放：小图纸自动放大到能看清色号，大图纸最多放大 2.5 倍，其余靠滚轮 */
-  function chartAutoZoom() {
-    if (view.fit <= 0) return 1;
-    return clamp(CHART_MIN_CELL / view.fit, 1, CHART_MAX_AUTO_ZOOM);
-  }
-
-  /** 图纸模式/豆子模式切换：纯本地显示偏好，不写入图纸、不同步给协作者 */
-  function setViewMode(next, opts = {}) {
-    const mode = next === 'bead' ? 'bead' : 'chart';
-    if (mode === viewMode && !opts.force) return;
-    viewMode = mode;
-    try {
-      localStorage.setItem(VIEW_MODE_KEY, mode);
-    } catch (err) {
-      /* 忽略隐私模式 */
-    }
-    renderViewMode();
-    if (!opts.keepZoom) {
-      tool.zoom = mode === 'chart' ? chartAutoZoom() : 1;
-      tool.panX = 0;
-      tool.panY = 0;
-    }
-    requestDraw();
-  }
-
-  function renderViewMode() {
-    $$('[data-view-mode]', $root).forEach((btn) => {
-      const on = btn.dataset.viewMode === viewMode;
-      btn.classList.toggle('is-active', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-    if (wrap) wrap.dataset.displayMode = viewMode;
-    updateHoverInfo();
-  }
-
   function clampPan() {
     const cell = view.fit * tool.zoom;
     const gridW = W * cell;
@@ -973,7 +922,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     view.H = h;
     view.fit = computeFit();
     if (first) {
-      tool.zoom = viewMode === 'chart' ? chartAutoZoom() : 1;
+      tool.zoom = 1;
       tool.panX = 0;
       tool.panY = 0;
     }
@@ -994,7 +943,6 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (view.W <= 0) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, view.W, view.H);
-    const chartMode = viewMode === 'chart';
 
     const cell = view.fit * tool.zoom;
     const gridW = W * cell;
@@ -1025,14 +973,14 @@ export async function renderEditor(root, ctx, rawId, query) {
     roundRect(g, ox - 11.5, oy - 11.5, gridW + 23, gridH + 23, 18);
     g.stroke();
 
-    // 拼豆底板（图纸模式用更亮的底纸，让色块和色号更醒目）
-    g.fillStyle = chartMode ? '#FFFDF8' : '#F9F2E6';
+    // 拼豆底板：奶油纸色，豆子与空格定位点都落在这张底板上
+    g.fillStyle = '#F9F2E6';
     g.fillRect(ox, oy, gridW, gridH);
 
     // 空格子的定位小点
-    if (cell >= (chartMode ? 9 : 8)) {
-      g.fillStyle = chartMode ? 'rgba(63, 42, 29, 0.16)' : 'rgba(150, 118, 86, 0.26)';
-      const r = Math.max(0.7, cell * (chartMode ? 0.055 : 0.075));
+    if (cell >= 8) {
+      g.fillStyle = 'rgba(150, 118, 86, 0.26)';
+      const r = Math.max(0.7, cell * 0.075);
       for (let iy = iy0; iy <= iy1; iy++) {
         const rowBase = iy * W;
         const cy = oy + iy * cell + cell / 2;
@@ -1045,7 +993,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       }
     }
 
-    // 格子：图纸模式 = 满格色块 + 色号；豆子模式 = 按图纸当前选择的豆子样式绘制
+    // 格子：始终按当前豆子样式画成一颗颗豆子（云拼豆主视觉，不在画布上印色号）
     const cellStyle = normalizeCellStyle(pattern.cell_style);
     for (let iy = iy0; iy <= iy1; iy++) {
       const rowBase = iy * W;
@@ -1053,126 +1001,63 @@ export async function renderEditor(root, ctx, rawId, query) {
       for (let ix = ix0; ix <= ix1; ix++) {
         const idx = cells[rowBase + ix];
         if (idx === undefined || idx < 0) continue;
-        const x = ox + ix * cell;
-        if (chartMode) drawChartCell(g, x, y, cell, styleOf(idx), true);
-        else drawPatternCell(g, x, y, cell, styleOf(idx), cellStyle, false);
+        drawPatternCell(g, ox + ix * cell, y, cell, styleOf(idx), cellStyle, false);
       }
     }
 
-    // 网格线：色号图纸把格线压在色块上（每格细线 + 每 5 格计数线 + 29 格分板虚线 + 外框）
-    if (chartMode) {
-      if (cell >= 5) {
-        g.lineWidth = 1;
-        g.strokeStyle = 'rgba(63, 42, 29, 0.13)';
-        g.beginPath();
-        for (let ix = ix0; ix <= ix1 + 1; ix++) {
-          if (ix % BOARD === 0) continue;
-          const x = Math.round(ox + ix * cell) + 0.5;
-          g.moveTo(x, oy);
-          g.lineTo(x, oy + gridH);
-        }
-        for (let iy = iy0; iy <= iy1 + 1; iy++) {
-          if (iy % BOARD === 0) continue;
-          const y = Math.round(oy + iy * cell) + 0.5;
-          g.moveTo(ox, y);
-          g.lineTo(ox + gridW, y);
-        }
-        g.stroke();
-        // 每 5 格加深一点的计数线，数格子更快
-        g.strokeStyle = 'rgba(63, 42, 29, 0.28)';
-        g.beginPath();
-        for (let ix = Math.ceil(Math.max(1, ix0) / 5) * 5; ix <= ix1 + 1; ix += 5) {
-          if (ix % BOARD === 0) continue;
-          const x = Math.round(ox + ix * cell) + 0.5;
-          g.moveTo(x, oy);
-          g.lineTo(x, oy + gridH);
-        }
-        for (let iy = Math.ceil(Math.max(1, iy0) / 5) * 5; iy <= iy1 + 1; iy += 5) {
-          if (iy % BOARD === 0) continue;
-          const y = Math.round(oy + iy * cell) + 0.5;
-          g.moveTo(ox, y);
-          g.lineTo(ox + gridW, y);
-        }
-        g.stroke();
+    // 网格线：细格线铺在豆子下面，另有每 29 格小板分界虚线与底板外框
+    if (cell >= 7) {
+      g.strokeStyle = 'rgba(63, 42, 29, 0.075)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let ix = ix0; ix <= ix1 + 1; ix++) {
+        const x = Math.round(ox + ix * cell) + 0.5;
+        g.moveTo(x, oy);
+        g.lineTo(x, oy + gridH);
       }
-      if (cell >= 4) {
-        g.strokeStyle = 'rgba(63, 42, 29, 0.55)';
-        g.lineWidth = 1.6;
-        g.setLineDash([6, 4]);
-        g.beginPath();
-        for (let ix = BOARD; ix < W; ix += BOARD) {
-          const x = Math.round(ox + ix * cell) + 0.5;
-          g.moveTo(x, oy);
-          g.lineTo(x, oy + gridH);
-        }
-        for (let iy = BOARD; iy < H; iy += BOARD) {
-          const y = Math.round(oy + iy * cell) + 0.5;
-          g.moveTo(ox, y);
-          g.lineTo(ox + gridW, y);
-        }
-        g.stroke();
-        g.setLineDash([]);
+      for (let iy = iy0; iy <= iy1 + 1; iy++) {
+        const y = Math.round(oy + iy * cell) + 0.5;
+        g.moveTo(ox, y);
+        g.lineTo(ox + gridW, y);
       }
-      g.strokeStyle = 'rgba(63, 42, 29, 0.62)';
-      g.lineWidth = 1.8;
-      g.strokeRect(ox - 0.9, oy - 0.9, gridW + 1.8, gridH + 1.8);
-    } else {
-      // 细网格线
-      if (cell >= 7) {
-        g.strokeStyle = 'rgba(63, 42, 29, 0.075)';
-        g.lineWidth = 1;
-        g.beginPath();
-        for (let ix = ix0; ix <= ix1 + 1; ix++) {
-          const x = Math.round(ox + ix * cell) + 0.5;
-          g.moveTo(x, oy);
-          g.lineTo(x, oy + gridH);
-        }
-        for (let iy = iy0; iy <= iy1 + 1; iy++) {
-          const y = Math.round(oy + iy * cell) + 0.5;
-          g.moveTo(ox, y);
-          g.lineTo(ox + gridW, y);
-        }
-        g.stroke();
-      }
-
-      // 每 29 格的小板分界虚线
-      if (cell >= 4) {
-        g.strokeStyle = 'rgba(63, 42, 29, 0.34)';
-        g.lineWidth = 1.4;
-        g.setLineDash([5, 4]);
-        g.beginPath();
-        for (let ix = BOARD; ix < W; ix += BOARD) {
-          const x = Math.round(ox + ix * cell) + 0.5;
-          g.moveTo(x, oy);
-          g.lineTo(x, oy + gridH);
-        }
-        for (let iy = BOARD; iy < H; iy += BOARD) {
-          const y = Math.round(oy + iy * cell) + 0.5;
-          g.moveTo(ox, y);
-          g.lineTo(ox + gridW, y);
-        }
-        g.stroke();
-        g.setLineDash([]);
-      }
-
-      // 底板外框
-      g.strokeStyle = 'rgba(63, 42, 29, 0.5)';
-      g.lineWidth = 1.6;
-      g.strokeRect(ox, oy, gridW, gridH);
+      g.stroke();
     }
+
+    // 每 29 格的小板分界虚线
+    if (cell >= 4) {
+      g.strokeStyle = 'rgba(63, 42, 29, 0.34)';
+      g.lineWidth = 1.4;
+      g.setLineDash([5, 4]);
+      g.beginPath();
+      for (let ix = BOARD; ix < W; ix += BOARD) {
+        const x = Math.round(ox + ix * cell) + 0.5;
+        g.moveTo(x, oy);
+        g.lineTo(x, oy + gridH);
+      }
+      for (let iy = BOARD; iy < H; iy += BOARD) {
+        const y = Math.round(oy + iy * cell) + 0.5;
+        g.moveTo(ox, y);
+        g.lineTo(ox + gridW, y);
+      }
+      g.stroke();
+      g.setLineDash([]);
+    }
+
+    // 底板外框
+    g.strokeStyle = 'rgba(63, 42, 29, 0.5)';
+    g.lineWidth = 1.6;
+    g.strokeRect(ox, oy, gridW, gridH);
 
     // 悬停格子高亮
     const hoverInside = hover.ix >= 0 && hover.ix < W && hover.iy >= 0 && hover.iy < H;
     if (editable && hoverInside && tool.current !== 'hand' && !spaceHeld) {
       const x = ox + hover.ix * cell;
       const y = oy + hover.iy * cell;
-      if (chartMode) {
-        // 色块上先用浅色描一圈，深色格里也看得清选框
-        g.strokeStyle = 'rgba(255, 253, 248, 0.95)';
-        g.lineWidth = Math.max(2.4, Math.min(4.2, cell * 0.16));
-        roundRect(g, x + 1.4, y + 1.4, Math.max(2, cell - 2.8), Math.max(2, cell - 2.8), Math.min(5, cell * 0.18));
-        g.stroke();
-      }
+      // 浅色垫底描边，深色豆子上也能看清选框
+      g.strokeStyle = 'rgba(255, 253, 248, 0.92)';
+      g.lineWidth = Math.max(2.2, Math.min(4, cell * 0.15));
+      roundRect(g, x + 1.6, y + 1.6, Math.max(2, cell - 3.2), Math.max(2, cell - 3.2), Math.min(6, cell * 0.2));
+      g.stroke();
       g.strokeStyle = tool.current === 'eraser' ? 'rgba(199, 84, 68, 0.95)' : 'rgba(63, 42, 29, 0.78)';
       g.lineWidth = Math.max(1.6, Math.min(3, cell * 0.13));
       if (tool.current === 'fill') g.setLineDash([4, 3]);
@@ -2027,9 +1912,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       const col = idx >= 0 ? palette[idx] : null;
       hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 ${col ? `· <b>${esc(col.code)} ${esc(col.series_name)}</b>` : '· 空格子'}`;
     } else {
-      hoverInfo.innerHTML = viewMode === 'chart'
-        ? `${icon('info')} 色号图纸：每格色块 + 色号 · 滚轮缩放看色号 · 按 V 切换豆子效果`
-        : `${icon('info')} 豆子效果 · 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除`;
+      hoverInfo.innerHTML = `${icon('info')} 把一颗颗豆子拼上去 · 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除`;
     }
   }
 
@@ -2912,7 +2795,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       content: `<div class="style-panel">
         <span class="hand-tag">BEAD STYLE</span>
         <h3>${icon('grid')} 换一种豆子样式</h3>
-        <p class="style-sub">样式只是“看起来的样子”，不会改变颜色和格子数量。切换后画室「豆子效果」视图、豆子效果导出、封面和创作广场都会一起用新样式；「色号图纸」视图始终是色块 + 色号。伙伴也会同步看到。</p>
+        <p class="style-sub">样式只是“看起来的样子”，不会改变颜色和格子数量。切换后画室画布、豆子效果导出、封面、闪卡和创作广场都会一起用新样式，伙伴也会同步看到。</p>
         <div class="style-grid" data-style-grid>
           ${CELL_STYLES.map(
             (s) => `<button type="button" class="style-item ${s.key === current ? 'is-active' : ''}" data-style-key="${s.key}">
@@ -3320,13 +3203,13 @@ export async function renderEditor(root, ctx, rawId, query) {
       [3, '超清晰', `${estimate(3)}，大图细节多时用，文件会更大`],
     ];
     let scale = 2;
-    let styleKey = 'flat';
+    let styleKey = 'bead';
     const modal = openModal({
       className: 'modal-png',
       content: `<div class="export-dialog">
         <span class="hand-tag">EXPORT SHEET</span>
-        <h3>导出图纸 PNG</h3>
-        <p>《${esc(pattern.title || '未命名图纸')}》· ${W}×${H} 格 · ${snap.beads} 颗豆子 · ${snap.colors} 个颜色。选好清晰度与版式，导出后会自动开始下载。</p>
+        <h3>导出 PNG</h3>
+        <p>《${esc(pattern.title || '未命名图纸')}》· ${W}×${H} 格 · ${snap.beads} 颗豆子 · ${snap.colors} 个颜色。成品效果图随时发；要打印对照着拼，就选「色号图纸」单独做一张图纸。</p>
         <div class="export-options" data-png-scales>
           ${scaleOpts
             .map(
@@ -3338,16 +3221,16 @@ export async function renderEditor(root, ctx, rawId, query) {
             .join('')}
         </div>
         <div class="export-style-row" data-png-styles>
-          <label class="export-opt ${styleKey === 'flat' ? 'is-active' : ''}" data-png-style="flat">
-            <input type="radio" name="png-style" value="flat" ${styleKey === 'flat' ? 'checked' : ''}>
-            <div><b>${icon('grid')} 色号图纸</b><small>色块 + 色号 + 网格线，对照取豆最清楚</small></div>
-          </label>
           <label class="export-opt ${styleKey === 'bead' ? 'is-active' : ''}" data-png-style="bead">
             <input type="radio" name="png-style" value="bead" ${styleKey === 'bead' ? 'checked' : ''}>
-            <div><b>${icon('palette')} 豆子效果</b><small>按图纸的豆子样式导出，像成品预览</small></div>
+            <div><b>${icon('palette')} 豆子效果</b><small>按当前豆子样式导出，拼好的成品观感</small></div>
+          </label>
+          <label class="export-opt ${styleKey === 'chart' ? 'is-active' : ''}" data-png-style="chart">
+            <input type="radio" name="png-style" value="chart" ${styleKey === 'chart' ? 'checked' : ''}>
+            <div><b>${icon('grid')} 色号图纸</b><small>单独做图纸：色块 + 色号 + 网格线，打印对照拼</small></div>
           </label>
         </div>
-        <label class="export-check"><input type="checkbox" data-png-codes checked> 在每个格子上标注色号（关掉后只保留色块）</label>
+        <label class="export-check" data-png-codes-row style="${styleKey === 'chart' ? '' : 'display:none'}"><input type="checkbox" data-png-codes checked> 在每个格子上标注色号（关掉后只保留色块）</label>
         <label class="export-check"><input type="checkbox" data-png-frame checked> 带上标题、尺寸统计与纸张底纹（关闭后只导出纯网格）</label>
         <div class="adm-form-actions" style="margin-top:2px">
           <button class="btn btn-paper" type="button" data-png-cancel>取消</button>
@@ -3355,6 +3238,7 @@ export async function renderEditor(root, ctx, rawId, query) {
         </div>
       </div>`,
       onMount(body, m) {
+        const codesRow = body.querySelector('[data-png-codes-row]');
         body.querySelectorAll('[data-png-scale]').forEach((opt) => {
           opt.addEventListener('click', () => {
             scale = Number(opt.dataset.pngScale) || 2;
@@ -3363,19 +3247,27 @@ export async function renderEditor(root, ctx, rawId, query) {
         });
         body.querySelectorAll('[data-png-style]').forEach((opt) => {
           opt.addEventListener('click', () => {
-            styleKey = opt.dataset.pngStyle === 'bead' ? 'bead' : 'flat';
+            styleKey = opt.dataset.pngStyle === 'chart' ? 'chart' : 'bead';
             body.querySelectorAll('[data-png-style]').forEach((o) => o.classList.toggle('is-active', o === opt));
+            if (codesRow) codesRow.style.display = styleKey === 'chart' ? '' : 'none';
           });
         });
         body.querySelector('[data-png-cancel]')?.addEventListener('click', () => m.close());
         body.querySelector('[data-png-go]')?.addEventListener('click', () => {
           const showCodes = !!body.querySelector('[data-png-codes]')?.checked;
           const withFrame = !!body.querySelector('[data-png-frame]')?.checked;
-          const style = styleKey === 'bead' ? normalizeCellStyle(pattern.cell_style) : 'flat';
+          const chart = styleKey === 'chart';
           m.close();
           try {
-            exportPatternPng(currentPattern(), { palette, scale, showCodes, withFrame, style });
-            toast(`正在生成 ${scale}× ${styleKey === 'flat' ? '色号图纸' : '豆子效果'} PNG${withFrame ? '' : '（纯网格）'}，稍等一下就会开始下载`, 'info', 2600);
+            exportPatternPng(currentPattern(), {
+              palette,
+              scale,
+              showCodes: chart ? showCodes : false,
+              withFrame,
+              chart,
+              style: chart ? 'chart' : normalizeCellStyle(pattern.cell_style),
+            });
+            toast(`正在生成 ${scale}× ${chart ? '色号图纸' : '豆子效果'} PNG${withFrame ? '' : '（纯网格）'}，稍等一下就会开始下载`, 'info', 2600);
           } catch (err) {
             toast('导出 PNG 失败，请再试一次', 'error');
           }
@@ -3537,9 +3429,6 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
   });
   $('[data-style-pick]', $root)?.addEventListener('click', openStylePicker);
-  $$('[data-view-mode]', $root).forEach((btn) => {
-    btn.addEventListener('click', () => setViewMode(btn.dataset.viewMode));
-  });
   $('[data-zoom-in]', $root)?.addEventListener('click', () => zoomBy(1.22));
   $('[data-zoom-out]', $root)?.addEventListener('click', () => zoomBy(1 / 1.22));
   $('[data-zoom-reset]', $root)?.addEventListener('click', fitView);
@@ -3628,7 +3517,6 @@ export async function renderEditor(root, ctx, rawId, query) {
     else if (key === 'i') setTool('picker');
     else if (key === 'g') setTool('fill');
     else if (key === 'h') setTool('hand');
-    else if (key === 'v') setViewMode(viewMode === 'chart' ? 'bead' : 'chart');
     else if (key === '=' || key === '+') zoomBy(1.2);
     else if (key === '-' || key === '_') zoomBy(1 / 1.2);
     else if (key === '0') fitView();
@@ -3678,7 +3566,6 @@ export async function renderEditor(root, ctx, rawId, query) {
   /* ----------------------------- 启动 ----------------------------- */
 
   startPresence();
-  renderViewMode();
   refreshMetaUI();
   updateSaveState();
   setTool('pencil');

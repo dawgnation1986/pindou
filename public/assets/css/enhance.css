@@ -2653,61 +2653,8 @@ html[data-dark='1'] .cheat-stamp.is-clean {
 }
 
 /* --------------------------------------------------------------------------
-   第八轮：色号图纸视图切换 + 导出 PNG 版式选择
+   第八轮：导出 PNG 版式选择（豆子效果 / 色号图纸）
    -------------------------------------------------------------------------- */
-
-.ed-viewmode {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  background: var(--card);
-  border: 2px solid var(--ink);
-  border-radius: 14px;
-  box-shadow: 0 3px 0 rgba(var(--ink-rgb), 0.22);
-}
-
-.ed-viewmode button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 11px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--ink-2);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.16s, color 0.16s, transform 0.16s, box-shadow 0.16s;
-}
-
-.ed-viewmode button .ico {
-  width: 15px;
-  height: 15px;
-}
-
-.ed-viewmode button:hover {
-  background: var(--cream-2);
-  color: var(--ink);
-}
-
-.ed-viewmode button:active {
-  transform: translateY(1px);
-}
-
-.ed-viewmode button.is-active {
-  background: var(--ink);
-  color: var(--cream-1);
-  box-shadow: 0 2px 0 rgba(var(--ink-rgb), 0.28);
-}
 
 /* 导出 PNG 弹窗里的版式二选一 */
 .export-style-row {
@@ -2736,17 +2683,6 @@ html[data-dark='1'] .cheat-stamp.is-clean {
 }
 
 @media (max-width: 560px) {
-  .ed-viewmode {
-    top: 10px;
-    right: 10px;
-  }
-
-  .ed-viewmode button {
-    height: 29px;
-    padding: 0 8px;
-    font-size: 11px;
-  }
-
   .export-style-row {
     grid-template-columns: 1fr;
   }

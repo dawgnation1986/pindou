@@ -690,7 +690,9 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 
 ---
 
-## 17. 色号图纸视图与 PNG 两种版式（第八轮）
+## 17. 色号图纸与 PNG 两种版式（第八轮提出；第九轮起画室不再切换视图，色号图纸仅作为导出功能保留）
+
+> 第九轮调整（见 §19）：画室去掉「色号图纸 / 豆子效果」视图切换与 `V` 快捷键，画布只画豆子且不印任何色号；`drawChartCell` / `fitCodeFont` / `codeInkFor` 与 `exportPatternPng` 的 `chart` 分支保留，用于「导出 PNG → 色号图纸」单独做打印对照图纸。下面 17.1 的绘制原语与 17.4 的导出验证仍有效；17.2 的画室视图部分（`viewMode` / `.ed-viewmode` / `chartAutoZoom` / `wrap.dataset.displayMode`）已被 §19 移除。
 
 产品定位：**拼豆为主，色号图纸是辅助拼豆的对照图纸**。两者共用同一份 `cells` 数据、同一套 `palette`，只是「画法」不同，视图切换与导出选择都不改变数据模型；豆仓、详情、闪卡、广场封面与协作画室中他人的主视觉保持豆子效果。
 
@@ -763,4 +765,47 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - 通过：`node --check index.js`；`npx expo export --platform android`（Metro 638 modules，产出 Hermes `.hbc`）；`npx expo config --type prebuild --json`（name 豆纸铺 / slug pindou / package com.douzhipu.pindou / adaptiveIcon `#FFF9EF`）；`npx expo prebuild --platform android --no-install` 生成的 `AndroidManifest.xml` 确认 `android:usesCleartextTraffic="true"`、`applicationId/namespace = com.douzhipu.pindou`、`android/app/src/main/res/values/colors.xml` 的 `splashscreen_background=#FFF9EF`（验证后删除了 `android/` 与 `dist/`）；`npx expo-doctor` 20/20 通过；`package-lock.json` 项目名已同步为 `pindou-mobile`。
 - 未验证（本机无 Android SDK/模拟器）：真机/模拟器安装运行、WebView 内导出→系统分享链路、`<input type=file>` 相册选图、触摸绘制与缩放、Splash 与自适应图标真机观感。首次 `npm run run:android` 时需按 `mobile/README.md` 的清单实测一遍。
 - npm 审计提示 Expo 依赖链有 3 个 moderate 级别告警，未处理（不影响构建，待上游更新）。
+
+---
+
+## 19. 第九轮：云拼豆主视觉（画布不再印色号 + 立体豆子渲染）
+
+用户方向：**「我们主要做的是云拼豆，拼豆为主；图纸可以单独做」**——画室是大家一起把豆子拼上去的地方，格子看起来必须像已经/正在拼的豆子，而不是一张印着色号的平面图纸；印色号的色号图纸只作为「导出 PNG」里的一个独立版式。
+
+### 19.1 画室：移除色号图纸视图
+
+`public/assets/js/editor.js`：
+
+- 删除 `VIEW_MODE_KEY`、`CHART_MIN_CELL`、`CHART_MAX_AUTO_ZOOM`、`viewMode`、`chartAutoZoom()`、`setViewMode()`、`renderViewMode()`、`wrap.dataset.displayMode`、`.ed-viewmode` 按钮（`[data-view-mode]`）、`V` 快捷键与 `drawChartCell` 导入；`resizeCanvas()` 首次固定 `tool.zoom = 1`（100% 适应画面，不再自动放大到 22px 格宽）。
+- `draw()`：单一豆子分支——底板 `#F9F2E6`、空格定位点 `rgba(150,118,86,0.26)`（cell ≥ 8）、每格 `drawPatternCell(g, ox + ix*cell, y, cell, styleOf(idx), cellStyle, false)`（`cellStyle = normalizeCellStyle(pattern.cell_style)`，8 种样式均可）；网格线回到「铺在豆子底下」的细格线（0.075）+ 29 格分板虚线（0.34，dash 5,4）+ 外框（0.5）；悬停格统一使用浅色垫底 + 墨色/红色（橡皮）/ 虚线（填充）描边，深色豆子上也清晰。
+- 提示条：无悬停时显示「把一颗颗豆子拼上去 · 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除」；有悬停时仍显示行列与色号名称（信息条，不是画布内容）。样式选择弹窗说明同步改为「画室画布、豆子效果导出、封面、闪卡和创作广场一起用新样式」。
+- `public/assets/css/enhance.css`：删除全部 `.ed-viewmode*` 规则，保留 `.export-style-row*` 与 `<=560px` 单列适配。
+
+### 19.2 导出 PNG：豆子效果（默认） / 色号图纸（单独做图纸）
+
+- `openPngDialog()` 版式值从 `flat|bead` 改为 `bead|chart`，**默认 `bead`（豆子效果）**；「色号图纸」说明为「单独做图纸：色块 + 色号 + 网格线，打印对照拼」；「在每个格子上标注色号」复选行只在选中色号图纸时显示（`[data-png-codes-row]` 内联 `display` 切换）。
+- 提交：`exportPatternPng(currentPattern(), { palette, scale, showCodes: chart ? showCodes : false, withFrame, chart, style: chart ? 'chart' : normalizeCellStyle(pattern.cell_style) })`。
+- `public/assets/js/pixel.js` 的 `exportPatternPng()`：`chart = options.chart === true || options.style === 'chart'`；`style` 不再把 `flat` 当作色号图纸（`flat` 现为「像素方格」豆子样式，按豆子效果正常导出）；`showCodes = chart && options.showCodes !== false`；标题右侧 `豆纸铺 · 拼豆色号图纸 / 拼豆效果图`、副标题与底部说明按版式切换、文件名 `…_图纸.png` / `…_纯图纸.png`（色号图纸）与 `…_豆子效果.png` / `…_纯豆子效果.png`（豆子效果）。
+- `renderPatternArt()`：`chart = options.chart === true || options.style === 'chart'`（不再 `|| style === 'flat'`）；`flat` 样式走 `drawPatternCell` 的像素方格分支；色号图纸仍由 `drawChartCell`（`codeInkFor` + `fitCodeFont`，`cell >= 9` 且字号 ≥ 6.1）绘制，验证其 cell 40 渲染正常。
+
+### 19.3 立体拼豆（`drawPatternCell` 默认 `bead` 分支重写）
+
+按格宽三档分级，兼顾观感与性能：
+
+| 格宽 cell | 画法 |
+| --- | --- |
+| `< 6.5px` | 极小格（PRO 大图预览、小尺寸导出）：填满豆子本色圆形 `r = 0.5 cell`，不描边，避免整图压暗发灰 |
+| `6.5–10.9px` | 中景小豆：轻量接触阴影椭圆 + 豆身圆（`R = 0.46 cell`）+ 高光片（cell ≥ 8）+ 外沿细描边 + 穿线孔（外环 `rim`、孔心 `#F8EFE1`，`holeR = 0.4R`、`holeIn = 0.6 holeR`） |
+| `>= 11px` | 近景立体豆：`paintRichBead()` —— ① 接触阴影 `rgba(50,32,16,0.18)`；② `createRadialGradient` 豆身（左上 `shadeHex(base, hlAmt)` → `base` → 右下 `rim`，暗色 hlAmt=0.24、常规 0.42，避免纯黑豆发灰）；③ 外沿描边 `rgbaOf(rim, 0.8)`；④ 高光柔光片（按底色亮度 alpha 0.5/0.82）+ 左上弧形亮边（`rgba(255,255,255,0.3/0.45)`，角 1.08π–1.46π）+ 小白点；⑤ 穿线孔：深色孔壁环、孔底纸色 `#F8EFE1`、右下受光内壁弧（clip 在孔环内）、孔底左上阴影弧（clip 在孔内） |
+
+- **离屏精灵缓存 `richBeadSprite()`**：键为 `base|rim|q`，`q = max(11, round(cell*2)/2)`（0.5px 量化）；精灵 canvas 像素为 `ceil(q*2)`（2× 绘制 → 高分屏 1:1 锐利、1× 屏缩小平滑），`paintRichBead(sg, q, q/2, q/2, col)` 只画一次；上限 `BEAD_SPRITE_LIMIT = 2400`，超出整表清空重建；`drawPatternCell` 以 `(cell - q)/2` 居中 `drawImage`，保持与原网格对齐。`typeof document === 'undefined'` 时降级直接绘制。
+- 其余 7 种样式（flat / dot / ring / square / diamond / hex / cross）未改；`flat` 样式在画布与非色号导出中为像素方格（顶部 10% 提亮 + 底部 8% 暗边，cell ≥ 9）。
+
+### 19.4 验证
+
+- **画室实机烟测**（正式库只读拷贝到 `storage/tmp-e2e`，隔离 Web 8198，无头 Chrome CDP 9334）：登录 `demo` → 打开 `/studio/1`（48×48 小熊，2304 颗）→ 无 `[data-view-mode]` / `.ed-viewmode`、无 `wrap.dataset.displayMode`、页面文本不含「色号图纸」、缩放标签 100%；首屏画布采样 6,391 种颜色（立体豆渐变/阴影）、7 次点击放大到 402% 后 5,577 种；悬停提示「第 24 行 · 第 25 列 · G16 焦糖棕」；切橡皮点击中心豆子后步骤徽标 1、`[data-save-state]` 显示「已保存」、`/api/patterns/1/ops?after=0` 的 `revision` 由 1 变 2；控制台与异常 0 条；截图确认 100% 与 402% 豆子外观。
+- **静态渲染走查**（临时页 + 无头 Chrome 截图，已删）：`cell 96` 近景（白/纯黑/灰/橙/蓝/粉各色高光、孔洞、阴影正常）、48×48 `size 760`（cell≈15 精灵缓存，整体色调未被压暗）、`cell 11 / 8 / 6` 中景与极小格、`chart cell 40` 色号图纸（色号、网格、计数线正常）、`style='flat', chart=false` 走像素方格。
+- **导出函数回归**（无头浏览器执行 5 组，0 异常）：`导出检查_48x48_豆子效果.png`、`导出检查_48x48_图纸.png`（带色号）、`导出检查_48x48_图纸.png`（关色号）、`导出检查_48x48_2x_纯豆子效果.png`、`导出检查_48x48_豆子效果.png`（`flat` 样式）。
+- 收尾：`node --check` 17 个 JS 全通过；测试副本、临时页、无头 Chrome（9334）、静态预览服务（8197）与隔离 Web（8198）均已清理/关闭；正式服务 8188/8081 保持运行（测试期间曾误停一次，已立即用 `bin\start-web.bat` 与 `bin\start-collab.bat` 恢复并确认 `/api/health` 返回 `ok:true`）。
+
 

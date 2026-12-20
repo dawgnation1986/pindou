@@ -85,6 +85,11 @@ export function shadeHex(hex, amount) {
   return rgbToHex(r * (1 - t) + 24 * t, g * (1 - t) + 15 * t, b * (1 - t) + 10 * t);
 }
 
+function rgbaOf(hex, alpha) {
+  const [r, g, b] = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 export function boardsCount(w, h) {
   return Math.ceil(w / BOARD) * Math.ceil(h / BOARD);
 }
@@ -208,6 +213,122 @@ export function drawChartCell(g, x, y, cell, col, showCode = true) {
   g.fillText(code, x + cell / 2, y + cell / 2 + Math.max(0.4, font * 0.04));
   g.restore();
   return true;
+}
+
+/* ---- 立体拼豆（近景）绘制与离屏缓存 ---------------------------------- */
+
+const BEAD_SPRITES = new Map();
+const BEAD_SPRITE_LIMIT = 2400;
+
+/**
+ * 近景立体融合豆：接触阴影 + 径向渐变豆身 + 外沿描边 + 左上高光/弧形亮边 +
+ * 穿线孔（孔壁背光、孔底纸色、内壁受光、孔内阴影）。只在 cell >= 11 时使用。
+ */
+function paintRichBead(g, cell, cx, cy, col) {
+  const base = col.base || '#CCCCCC';
+  const rim = col.rim || shadeHex(base, -0.3);
+  const [lr, lg, lb] = hexToRgb(base);
+  const lum = luminance(lr, lg, lb);
+  const R = cell * 0.46;
+  const hlAmt = lum < 70 ? 0.24 : 0.42;
+  const holeR = R * 0.4;
+  const holeIn = holeR * 0.6;
+  const holePaper = '#F8EFE1';
+
+  // 1) 落在底板上的接触阴影（略向右下偏移，范围不超出格子）
+  g.fillStyle = 'rgba(50, 32, 16, 0.18)';
+  g.beginPath();
+  g.ellipse(cx + R * 0.03, cy + R * 0.12, R * 0.97, R * 0.93, 0, 0, Math.PI * 2);
+  g.fill();
+
+  // 2) 豆身：左上亮、右下暗的径向渐变，模拟塑料圆台的体积感
+  const body = g.createRadialGradient(cx - R * 0.36, cy - R * 0.4, R * 0.06, cx, cy, R * 1.03);
+  body.addColorStop(0, shadeHex(base, hlAmt));
+  body.addColorStop(0.5, base);
+  body.addColorStop(0.86, shadeHex(base, -0.1));
+  body.addColorStop(1, rim);
+  g.fillStyle = body;
+  g.beginPath();
+  g.arc(cx, cy, R, 0, Math.PI * 2);
+  g.fill();
+
+  // 3) 外沿描边：让浅色豆在奶油底上也有轮廓
+  g.lineWidth = Math.max(0.8, R * 0.055);
+  g.strokeStyle = rgbaOf(rim, 0.8);
+  g.beginPath();
+  g.arc(cx, cy, R - g.lineWidth * 0.5, 0, Math.PI * 2);
+  g.stroke();
+
+  // 4) 左上高光：柔和反光片 + 沿外沿的弧形亮边 + 小白点
+  g.save();
+  g.fillStyle = shadeHex(base, Math.min(0.72, hlAmt + 0.3));
+  g.globalAlpha = lum < 70 ? 0.5 : 0.82;
+  g.beginPath();
+  g.ellipse(cx - R * 0.33, cy - R * 0.37, R * 0.36, R * 0.2, -0.62, 0, Math.PI * 2);
+  g.fill();
+  g.restore();
+  g.save();
+  g.lineWidth = Math.max(1, R * 0.075);
+  g.lineCap = 'round';
+  g.strokeStyle = lum < 70 ? 'rgba(255, 255, 255, 0.3)' : 'rgba(255, 255, 255, 0.45)';
+  g.beginPath();
+  g.arc(cx, cy, R * 0.82, Math.PI * 1.08, Math.PI * 1.46);
+  g.stroke();
+  g.restore();
+  g.fillStyle = 'rgba(255, 255, 255, 0.6)';
+  g.beginPath();
+  g.arc(cx - R * 0.47, cy - R * 0.5, Math.max(0.7, R * 0.075), 0, Math.PI * 2);
+  g.fill();
+
+  // 5) 穿线孔：孔壁背光深色环 + 透出的底纸 + 右下受光内壁 + 孔底左上阴影
+  g.fillStyle = shadeHex(base, lum < 70 ? -0.5 : -0.34);
+  g.beginPath();
+  g.arc(cx, cy, holeR, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = holePaper;
+  g.beginPath();
+  g.arc(cx, cy, holeIn, 0, Math.PI * 2);
+  g.fill();
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, holeR, 0, Math.PI * 2);
+  g.clip();
+  g.lineWidth = Math.max(1, (holeR - holeIn) * 0.95);
+  g.strokeStyle = rgbaOf(shadeHex(base, 0.42), 0.55);
+  g.beginPath();
+  g.arc(cx, cy, (holeR + holeIn) / 2, Math.PI * 0.12, Math.PI * 0.88);
+  g.stroke();
+  g.restore();
+  g.save();
+  g.beginPath();
+  g.arc(cx, cy, holeIn, 0, Math.PI * 2);
+  g.clip();
+  g.lineWidth = Math.max(1, holeIn * 0.55);
+  g.strokeStyle = 'rgba(63, 42, 29, 0.22)';
+  g.beginPath();
+  g.arc(cx, cy, holeIn * 1.04, Math.PI * 1.05, Math.PI * 1.95);
+  g.stroke();
+  g.restore();
+}
+
+/** 取（或生成）某颜色在指定格子尺寸下的立体豆子精灵；0.5px 量化后缓存，平移缩放不卡顿 */
+function richBeadSprite(col, cell) {
+  if (typeof document === 'undefined') return null;
+  const q = Math.max(11, Math.round(cell * 2) / 2);
+  const key = `${col.base}|${col.rim}|${q}`;
+  let sprite = BEAD_SPRITES.get(key);
+  if (!sprite) {
+    const px = Math.ceil(q * 2); // 以 2× 绘制：高分屏清晰，普通屏缩小后也平滑
+    sprite = document.createElement('canvas');
+    sprite.width = px;
+    sprite.height = px;
+    const sg = sprite.getContext('2d');
+    sg.setTransform(px / q, 0, 0, px / q, 0, 0);
+    paintRichBead(sg, q, q / 2, q / 2, col);
+    if (BEAD_SPRITES.size >= BEAD_SPRITE_LIMIT) BEAD_SPRITES.clear();
+    BEAD_SPRITES.set(key, sprite);
+  }
+  return { canvas: sprite, size: q };
 }
 
 /**
@@ -416,70 +537,84 @@ export function drawPatternCell(g, x, y, cell, col, style = 'bead', showCode = f
     return;
   }
 
-  // 默认：经典拼豆（圆豆 + 高光 + 穿线孔）
-  const r = cell * 0.48;
+  // 默认：经典拼豆（立体圆豆 + 高光 + 穿线孔）
+  const R = cell * 0.46;
   if (showCode) {
     g.fillStyle = rim;
     g.beginPath();
-    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.arc(cx, cy, R, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = base;
     g.beginPath();
-    g.arc(cx, cy, Math.max(1, r - Math.max(1, cell * 0.05)), 0, Math.PI * 2);
+    g.arc(cx, cy, Math.max(1, R - Math.max(1, cell * 0.05)), 0, Math.PI * 2);
     g.fill();
     drawCode();
     return;
   }
-  if (cell < 9.5) {
-    // 小格子（如 PRO 大图纸的预览、9px 左右导出）：直接铺满豆子本色，不做深色描边，
-    // 否则描边会占到一半以上面积，把整张图压暗、发灰，看起来就不像原图了。
+  if (cell < 6.5) {
+    // 极小格（PRO 大图纸预览、小尺寸导出）：铺满豆子本色，不做描边，避免整张被压暗发灰
     g.fillStyle = base;
     g.beginPath();
     g.arc(cx, cy, cell * 0.5, 0, Math.PI * 2);
     g.fill();
-    if (cell >= 7 && !showCode) {
-      // 很小的柔和光点：保留一点豆子的圆润质感，面积很小不影响整体颜色
-      g.fillStyle = 'rgba(255, 255, 255, 0.16)';
-      g.beginPath();
-      g.arc(cx - cell * 0.16, cy - cell * 0.17, Math.max(0.5, cell * 0.1), 0, Math.PI * 2);
-      g.fill();
-    }
-  } else {
-    g.fillStyle = rim;
+    return;
+  }
+  const holeR = R * 0.4;
+  const holeIn = holeR * 0.6;
+  if (cell < 11) {
+    // 中景小豆：轻量画法，保留一颗颗圆豆的颗粒感与穿线孔
+    g.fillStyle = 'rgba(50, 32, 16, 0.16)';
     g.beginPath();
-    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.ellipse(cx + R * 0.02, cy + R * 0.1, R * 0.97, R * 0.93, 0, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = base;
     g.beginPath();
-    g.arc(cx, cy, Math.max(1, r - Math.max(1, cell * 0.06)), 0, Math.PI * 2);
+    g.arc(cx, cy, R, 0, Math.PI * 2);
     g.fill();
-    g.fillStyle = light;
-    g.beginPath();
-    g.ellipse(cx - r * 0.22, cy - r * 0.28, r * 0.42, r * 0.3, -0.5, 0, Math.PI * 2);
-    g.fill();
+    if (cell >= 8) {
+      g.fillStyle = light;
+      g.beginPath();
+      g.ellipse(cx - R * 0.3, cy - R * 0.34, R * 0.36, R * 0.22, -0.55, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = rgbaOf(rim, 0.55);
+      g.lineWidth = Math.max(0.7, R * 0.07);
+      g.beginPath();
+      g.arc(cx, cy, R - g.lineWidth * 0.5, 0, Math.PI * 2);
+      g.stroke();
+    }
     g.fillStyle = rim;
     g.beginPath();
-    g.arc(cx, cy, Math.max(1, cell * 0.15), 0, Math.PI * 2);
+    g.arc(cx, cy, holeR, 0, Math.PI * 2);
     g.fill();
-    g.fillStyle = '#FFF8EC';
+    g.fillStyle = '#F8EFE1';
     g.beginPath();
-    g.arc(cx, cy, Math.max(0.7, cell * 0.1), 0, Math.PI * 2);
+    g.arc(cx, cy, holeIn, 0, Math.PI * 2);
     g.fill();
+    return;
   }
+  // 近景（放大看或导出高清图）：立体渲染走离屏精灵缓存，快且细
+  const sprite = richBeadSprite(col, cell);
+  if (sprite) {
+    const off = (cell - sprite.size) / 2;
+    g.drawImage(sprite.canvas, x + off, y + off, sprite.size, sprite.size);
+    return;
+  }
+  paintRichBead(g, cell, cx, cy, col);
 }
 
 /**
  * 把图纸画成拼豆图（用于详情、预览、导出）。
  * options: { size, cellSize, background, showCodes, style, grid, chart }
- * style 为 flat 时自动按“色号图纸”绘制：整格色块 + 格线压在色块上；showCodes 控制是否印色号。
+ * chart=true 时按“色号图纸”绘制：整格色块 + 格线压在色块上，showCodes 控制是否印色号；
+ * 其余情况按 style 对应的豆子样式绘制（默认经典拼豆）。
  */
 export function renderPatternArt(canvas, pattern, options = {}) {
   const { width: w, height: h, cells } = pattern;
   const palette = options.palette || [];
   const background = options.background !== false;
   const showCodes = !!options.showCodes;
+  const chart = options.chart === true || options.style === 'chart';
   const style = normalizeCellStyle(options.style || pattern.cell_style || 'bead');
-  const chart = options.chart === true || style === 'flat';
   const maxDim = Math.max(w, h);
   const target = options.size || 640;
   let cell = options.cellSize || Math.max(3, Math.floor((target - 28) / maxDim));
@@ -692,8 +827,10 @@ export function exportCellSize(width, height, scale = 1) {
 }
 
 /**
- * 导出图纸 PNG。
- * options: palette、scale(1/2/3 倍率)、showCodes(是否标注色号)、withFrame(是否带标题/统计/纸张底纹)
+ * 导出 PNG。
+ * options: palette、scale(1/2/3 倍率)、showCodes(色号图纸是否印色号)、
+ * withFrame(是否带标题/统计/纸张底纹)、style(豆子样式，或 'chart')、chart(单独指定色号图纸版式)
+ * 两种版式：豆子效果（按 style 的豆子样式，像成品图） / 色号图纸（整格色块 + 色号，打印对照拼用）。
  */
 export function exportPatternPng(pattern, options = {}) {
   const palette = options.palette || [];
@@ -702,15 +839,16 @@ export function exportPatternPng(pattern, options = {}) {
   const maxDim = Math.max(w, h);
   const scale = Math.max(1, Math.min(3, Math.round(Number(options.scale) || 1)));
   const cellSize = exportCellSize(w, h, scale);
-  const showCodes = options.showCodes !== false;
+  const chart = options.chart === true || options.style === 'chart';
+  const showCodes = chart && options.showCodes !== false;
   const withFrame = options.withFrame !== false;
-  const style = normalizeCellStyle(options.style || pattern.cell_style || 'bead');
+  const style = normalizeCellStyle(options.style === 'chart' ? 'bead' : options.style || pattern.cell_style || 'bead');
   const tmp = document.createElement('canvas');
-  renderPatternArt(tmp, pattern, { cellSize, palette, background: withFrame, showCodes, style });
+  renderPatternArt(tmp, pattern, { cellSize, palette, background: withFrame, showCodes, style, chart });
   const baseName = `${safeFileName(pattern.title || '拼豆图纸')}_${w}x${h}${scale > 1 ? `_${scale}x` : ''}`;
   if (!withFrame) {
     tmp.toBlob((blob) => {
-      if (blob) downloadBlob(blob, `${baseName}_纯图纸.png`);
+      if (blob) downloadBlob(blob, `${baseName}_${chart ? '纯图纸' : '纯豆子效果'}.png`);
     }, 'image/png');
     return;
   }
@@ -738,10 +876,15 @@ export function exportPatternPng(pattern, options = {}) {
   ctx.textAlign = 'right';
   ctx.font = '700 24px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = '#8C5A3C';
-  ctx.fillText('豆纸铺 · 拼豆色号图纸', final.width - margin, margin + 34);
+  ctx.fillText(chart ? '豆纸铺 · 拼豆色号图纸' : '豆纸铺 · 拼豆效果图', final.width - margin, margin + 34);
   ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
-  ctx.fillText(showCodes ? '按格取豆，拼好后盖烘焙纸中温熨烫' : '按颜色取豆，拼好后盖烘焙纸中温熨烫', final.width - margin, margin + 64);
+  const subline = chart
+    ? showCodes
+      ? '按格取豆，拼好后盖烘焙纸中温熨烫'
+      : '按颜色取豆，拼好后盖烘焙纸中温熨烫'
+    : '成品观感 · 与豆仓、闪卡使用同一套豆子样式';
+  ctx.fillText(subline, final.width - margin, margin + 64);
 
   ctx.drawImage(tmp, margin, margin + headerH);
 
@@ -749,10 +892,15 @@ export function exportPatternPng(pattern, options = {}) {
   ctx.textAlign = 'left';
   ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
-  ctx.fillText(showCodes ? '虚线为 29×29 小板分界；每个格子里的字母数字就是豆子的色号。' : '虚线为 29×29 小板分界；本图未标注色号，可对照豆仓里的用色清单。', margin, final.height - margin - 12);
+  const footnote = chart
+    ? showCodes
+      ? '虚线为 29×29 小板分界；每个格子里的字母数字就是豆子的色号。'
+      : '虚线为 29×29 小板分界；本图未标注色号，可对照豆仓里的用色清单。'
+    : '虚线为 29×29 小板分界；这是豆子效果版式，要带色号的对照图纸请在导出时另选「色号图纸」。';
+  ctx.fillText(footnote, margin, final.height - margin - 12);
 
   final.toBlob((blob) => {
-    if (blob) downloadBlob(blob, `${baseName}_图纸.png`);
+    if (blob) downloadBlob(blob, `${baseName}_${chart ? '图纸' : '豆子效果'}.png`);
   }, 'image/png');
 }
 
