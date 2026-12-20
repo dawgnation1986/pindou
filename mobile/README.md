@@ -67,6 +67,21 @@ cd android && ./gradlew assembleRelease
 # 产物：android/app/build/outputs/apk/release/app-release.apk
 ```
 
+### 用 GitHub Actions 云端出 APK（无需本机 Android SDK）
+
+仓库自带工作流 `.github/workflows/android-apk.yml`：
+
+- **触发**：推送到 `main` 且改动 `mobile/**`（或工作流文件本身）自动运行；也可以在 GitHub 仓库的 **Actions** 页选「Build Android APK」→「Run workflow」手动触发。
+- **流程**：ubuntu-latest → Node 22（npm 缓存）→ JDK 17（temurin）→ `npm ci` → `npx expo prebuild --platform android --no-install` → `./gradlew assembleDebug --no-daemon`。
+- **下载**：打开该次运行详情页，页面底部 **Artifacts** 下载 `pindou-android-debug-apk`（zip 内 `app-debug.apk`，调试签名可直接安装；默认保留 30 天）。
+- **说明**：产出的是 debug APK，适合真机试用；要正式签名/上架请用上方 EAS Build 或配置签名后 `assembleRelease`。
+
+## 真机安装前须知（GitHub Actions 产物）
+
+- Artifact 需登录 GitHub 账号下载；下载 zip 解压得到 `app-debug.apk`，传到手机（或 `adb install app-debug.apk`）即可安装（需允许「安装未知来源应用」）。
+- 调试 APK 的包名仍是 `com.douzhipu.pindou`，与将来正式签名版不能直接覆盖安装（需先卸载）。
+- 首次打开按文中「手机上怎么连到电脑上的豆纸铺」填局域网地址即可。
+
 ## 手机上怎么连到电脑上的豆纸铺
 
 1. 电脑上用**局域网模式**启动服务（默认脚本只监听 `127.0.0.1`，手机访问不到）：

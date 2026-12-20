@@ -109,7 +109,7 @@ D:\Pdou\bin\start-collab.bat   :: 纯 PHP WebSocket 服务 127.0.0.1:8081
 - **好友页 / 后台 / 创建页 / 画室**：好友页两栏在平板与手机逐级折成单列、按钮铺满；后台侧边导航改为横向滚动页签、表格与工具栏折行、弹窗在窄屏内边距收紧；创建页参数区单列、清晰度与样式选项两列排布；画室工具栏横向滚动、画布高度随视口收缩（52vh / 46vh）、成员栏在窄屏隐藏。
 - **弹窗**：成员管理、封禁列表、公告、强制阅读与主人离开弹窗在手机上限制为视口内高度，卡片头部与底部按钮固定、中间内容独立滚动，离开弹窗在 ≤620px 时选项单列、底部按钮纵向排列且始终可见可点。
 - 触屏设备（`hover: none`）取消依赖悬停的位移效果；`<img>`/`<canvas>` 全局 `max-width: 100%`，页面禁止横向溢出。
-- **安卓 App（可选）**：`mobile/` 是 React Native + Expo 的 WebView 壳，首次打开填站点地址（局域网 `http://<电脑IP>:8188` 或线上 `https://` 域名），支持安全区、返回键、失败重试与 blob 导出（PNG / JSON / 闪卡 HTML 经系统分享面板保存）；手机同 Wi-Fi 访问电脑上的站点时用 `bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 以 `0.0.0.0` 监听。详见 `mobile/README.md`。
+- **安卓 App（可选）**：`mobile/` 是 React Native + Expo 的 WebView 壳，首次打开填站点地址（局域网 `http://<电脑IP>:8188` 或线上 `https://` 域名），支持安全区、返回键、失败重试与 blob 导出（PNG / JSON / 闪卡 HTML 经系统分享面板保存）；手机同 Wi-Fi 访问电脑上的站点时用 `bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 以 `0.0.0.0` 监听。仓库自带 **GitHub Actions 工作流**（`.github/workflows/android-apk.yml`）：推送 `mobile/**` 到 `main` 或在 Actions 页手动 Run workflow，即可在云端用 Node 22 + JDK 17 执行 `npm ci` → `expo prebuild` → `gradlew assembleDebug`，在运行详情页 Artifacts 下载调试版 APK `pindou-android-debug-apk`。详见 `mobile/README.md`。
 
 ## 安全与防滥用
 
@@ -177,7 +177,7 @@ D:\Pdou
 
 ## 已完成的上线前验证
 
-- 全部 PHP 文件通过 `php -l`（26 个）；全部前端模块通过 `node --check`（17 个）；安卓 App：`expo export --platform android` 打包成功（638 模块）、`expo prebuild --platform android` 生成的原生工程确认 `usesCleartextTraffic="true"` / 包名 `com.douzhipu.pindou` / 启动页底色 `#FFF9EF`、`npx expo-doctor` 20/20 通过（真机安装与 WebView 内导出待有 Android SDK 的设备实测）。
+- 全部 PHP 文件通过 `php -l`（26 个）；全部前端模块通过 `node --check`（17 个）；安卓 App：`expo export --platform android` 打包成功（638 模块）、`expo prebuild --platform android` 生成的原生工程确认 `usesCleartextTraffic="true"` / 包名 `com.douzhipu.pindou` / 启动页底色 `#FFF9EF`、`npx expo-doctor` 20/20 通过；GitHub Actions 工作流 `Build Android APK` 第 1 次运行（run #1，push `d580101`）**成功**，产出 Artifact `pindou-android-debug-apk`（约 48.1MB 的 zip，内含可安装的 `app-debug.apk`，下载地址见运行页 `https://github.com/dawgnation1986/pindou/actions/runs/50603183815`；首次含 Gradle 依赖缓存约 7 分钟）；真机安装与 WebView 内导出仍待设备实测。
 - **第十轮（云拼豆填色：半透明图纸 + 底部色号，填完变豆子 + 可切换显示开关 + 色板/用色搜索）**：隔离数据拷贝 + 8198 / 8098 + 无头 Chrome（CDP 9334）实测，主脚本 **32/32 通过**、交互补充脚本 6/7（唯一失败项为测试预期写错：换色后左半边原有 3 格也在，实际 75 = 3 + 72 正确）、页面 0 报错：
   - 打开 `/studio/1`（48×48 小熊）：左上 4 个开关默认「图纸 / 色号 / 网格」开、「预览成品」关；顶栏进度胶囊「已填 3 / 2,304」；悬停未填格「第 1 行 · 第 6 列 · H13 云朵白 · 待填色」，已填格显示「已拼好」；100% 适应画面下整张图呈半透明图纸底稿（采样 1,031 色），放大到 330% 后每格底部出现色号、已填格显示为立体圆豆且无遮挡，截图走查填色区与引导区对比清晰；
   - 填色 / 撤销 / 重做 / 取下：选中目标色点击未填格 → 进度 3→4、「已拼好」、已保存、服务端位图第 5 位=1；撤销回到 3 且该格回到「待填色」；重做回到 4；右键取下后回到 3、位图位清零且颜色保留（195 未变）；拖动连续 3 格 → 进度 +3、位图 1110；同色油漆桶点击左半边 → 一次填好 69 格（3→72）；撤销油漆桶回 3；异色油漆桶点右半边 → 72 格换色并全部标为已填（3+72=75）；

@@ -1,7 +1,7 @@
 # 豆纸铺 · 交接文档（HANDOVER）
 
 > 交接对象：后续维护者 / 运维。原理细节见 `docs/TECHNICAL.md`，本文聚焦「现在是什么状态、怎么用、坏了怎么修、还有哪些坑」。
-> 最近更新：第十轮补丁（2026-12-20 晚，错色豆子不改图纸设计色）：修复「F18 图纸格误放 A6 豆子 → 右键取下露出 A6」——错色豆子改记 `patterns.bead_colors` 覆盖表，画笔不再改写 `cells`，右键/橡皮取下即恢复图纸原色 F18；正式库图纸 29 被旧版误写的两格（idx 972 / 1020）已按来源图纸 5 还原为 F18。第十轮修订（同日稍早）：云拼豆「填色本」式填色——整张图初始为**半透明图纸**、每格底部印色号，挑色号涂上去该格变成实心立体豆子且色号消失；画布 4 个可切换显示开关（图纸 / 色号 / 网格 / 预览成品，本机记忆）；色板与「本图用色」清单支持搜索。此前：第九轮（画室去掉色号图纸视图、只画立体豆子；色号图纸改为导出 PNG 版式）、第八轮色号图纸视图 + 导出双版式、第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）、GitHub 公开仓库与 `mobile/` Expo 安卓 App。
+> 最近更新：安卓 APK 云端构建（2026-12-20 晚）：仓库新增 `.github/workflows/android-apk.yml`，推送 `mobile/**` 或手动触发即可在 GitHub Actions 构建调试版 APK（第 1 次运行成功，Artifact `pindou-android-debug-apk`）。此前：第十轮补丁（错色豆子不改图纸设计色）：修复「F18 图纸格误放 A6 豆子 → 右键取下露出 A6」——错色豆子改记 `patterns.bead_colors` 覆盖表，画笔不再改写 `cells`，右键/橡皮取下即恢复图纸原色 F18；正式库图纸 29 被旧版误写的两格（idx 972 / 1020）已按来源图纸 5 还原为 F18。第十轮修订（同日稍早）：云拼豆「填色本」式填色——整张图初始为**半透明图纸**、每格底部印色号，挑色号涂上去该格变成实心立体豆子且色号消失；画布 4 个可切换显示开关（图纸 / 色号 / 网格 / 预览成品，本机记忆）；色板与「本图用色」清单支持搜索。此前：第九轮（画室去掉色号图纸视图、只画立体豆子；色号图纸改为导出 PNG 版式）、第八轮色号图纸视图 + 导出双版式、第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）、GitHub 公开仓库与 `mobile/` Expo 安卓 App。
 > 服务状态：正式 8188 / 8081 已于 2026-12-20 15:48 由项目主用 `start.bat` 启动，目前正在运行（Web PID 29992、实时协作 PID 20816，`/api/health` 正常）；第十轮及补丁测试仅在隔离副本 `storage/tmp-e2e` 进行并已清理，正式库仅由 `Db::migrate()` 自动新增了 `patterns.progress` / `progress_rev` / `bead_colors` 三列（`bead_colors` 目前全部为空），另对图纸 29 做过一次两格还原修复（见下）。
 
 ---
@@ -18,7 +18,7 @@
 | 临时测试产物 | 已清理：隔离 Web（8198）、WS（8098）、静态预览（8197）、无头 Chrome（9334）、`storage/tmp-e2e`、`.cache/chrome-*`、`.cache/t_fix_*.mjs`、`.cache/repair29.php`、`public/__bead_check.html`、`public/__export_check.html` 等均已删除；`storage/tmp` 为空。隔离端口已确认关闭；正式 8188/8081 运行中 |
 | 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块通过；安卓 App `expo export --platform android` / `expo prebuild` / `expo-doctor 20/20` 通过 |
 | 公开仓库 | <https://github.com/dawgnation1986/pindou>（`main` 分支；`storage/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等已忽略） |
-| 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat` |
+| 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat`；**GitHub Actions** 工作流 `.github/workflows/android-apk.yml`（Node 22 + JDK 17 → `npm ci` → `expo prebuild --platform android --no-install` → `gradlew assembleDebug`），push `mobile/**` 自动触发或 Actions 页手动 Run workflow，Artifact `pindou-android-debug-apk` 含 `app-debug.apk`（第 1 次运行 `d580101` 成功，约 7 分钟；30 天过期） |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
 **第十轮修订摘要（2026-12-20 晚，云拼豆填色）**
@@ -290,6 +290,7 @@ D:\Pdou\stop.bat
 ## 8. 交接检查表
 
 - [x] 正式服务 8188（127.0.0.1，PID 29992）与实时协作 8081（127.0.0.1，PID 20816）当前运行中，`/api/health` 返回 `{"ok":true,"service":"豆纸铺"}`；此前第九轮测试中误停过一次，已用 `bin\start-web.bat` / `bin\start-collab.bat` 重启并核对。重新启动请运行 `D:\Pdou\start.bat`，数据与代码完好。
+- [x] GitHub Actions `Build Android APK` 第 1 次运行（run #1 / id `50603183815`，push `d580101`）成功：全部步骤通过，产出 Artifact `pindou-android-debug-apk`（50,486,749 字节 zip，含 `app-debug.apk`，2026-12-20T08:48:57Z 生成，未过期）；触发方式为 push 工作流文件本身（`paths` 含 `.github/workflows/android-apk.yml`），同时支持改动 `mobile/**` 与手动 `workflow_dispatch`。
 - [x] 第十轮补丁验证（隔离 8198/8098 + 无头 Chrome CDP 9334，正式库只读拷贝）：接口 33/33（错色覆盖写入/取下自动清除/`colors:-1`/非法色号与空提交 400/`after_progress` 条件回传/`auto-fill` 清覆盖/复制不继承）+ 浏览器 14/14（8×8 全 F18 上放 A6 → `cells` 仍 F18、悬停提示图纸原色、右键取下回 F18、撤销/重做/刷新保持、0 报错）全部通过；正式库图纸 29 的 idx 972/1020 已还原 F18（系统修复 op，rev 7→8，progress_rev 15→16，placed 117，封面重建）并广播；临时脚本、隔离副本、Chrome profile 与隔离进程已清理，正式 8188/8081 运行中。
 - [x] 第十轮验证在隔离实例（8198 / 8098 / 无头 Chrome CDP 9334）+ 只读拷贝的正式库 `storage/tmp-e2e` 完成：主脚本 32/32 通过（4 开关默认态、进度胶囊 3/2,304、半透明图纸/成品预览/放大 330% 采样色数、色板搜「云朵白」→23 色与 `G16` 回车选中、用色搜「云朵白」→H13/H6/H12、点填 (5,0) → 4 且服务端位=1 / rev 2、撤销 3 → 重做 4、右键取下后颜色保留、开关本机记忆、远端 API 标记经 WS 广播「已填 4」、刷新后进度与偏好保持、0 报错）；交互脚本（拖动 3 格、同色油漆桶 69→72、异色油漆桶 75）；接口（访客令牌 POST `/progress`、`after_progress` 条件回传、`auto-fill nearest` 位图 44 位 / `progress_rev 1`）；截图走查 100% / 330% / 预览成品 / 活动条；临时脚本、截图、`tmp-e2e`、Chrome profile 与隔离进程已清理，隔离端口已关闭，正式 8188/8081 全程运行、正式库仅自动迁移两空列未被写入测试数据。
 - [x] 第九轮验证在隔离实例（8198 / 无头 Chrome CDP 9334）+ 只读拷贝的正式库 `storage/tmp-e2e` 完成：`/studio/1`（48×48）无任何视图切换按钮与画布色号、初始缩放 100%、画布采样 6,391 色、放大到 402% 后 5,577 色、悬停提示「第 24 行 · 第 25 列 · G16 焦糖棕」、橡皮点击后步骤徽标 1 / 「已保存」/ `/ops` revision 1→2、页面 0 报错；静态度图走查近景/中景/极小格、色号图纸、`flat` 像素方格均正常；导出回归 5 组文件名正确（豆子效果 / 色号图纸 / 关色号 / 2× 纯豆子效果 / flat 样式）；临时脚本、截图、`tmp-e2e` 与隔离进程均已清理、隔离端口已关闭，正式库未被写入。
@@ -316,6 +317,7 @@ D:\Pdou\stop.bat
 
 - 详见 `mobile/README.md` 与 `docs/TECHNICAL.md` 第 18 节。要点：Expo SDK 58；`App.js` 单文件 WebView 壳；地址存 AsyncStorage（`pindou.baseUrl`）；导出经注入脚本拦截 blob 下载 → 原生写缓存 `pindou-exports/` → 系统分享；包名 `com.douzhipu.pindou`。
 - 本机运行：`cd mobile && npm run run:android`（首次会 prebuild 生成 `android/`，需要 JDK 17 + Android SDK / 模拟器或真机）。仅验证打包：`npm run export:android`；体检：`npm run doctor`。
+- **云端出 APK（GitHub Actions，无需本机 Android SDK）**：`.github/workflows/android-apk.yml` 定义 `Build Android APK`：`on.push.paths = mobile/**, .github/workflows/android-apk.yml` + `workflow_dispatch`；ubuntu-latest + Node 22 + temurin JDK 17，`npm ci` → `npx expo prebuild --platform android --no-install` → `./gradlew assembleDebug --no-daemon` → `actions/upload-artifact@v4` 上传 `app-debug.apk`（Artifact 名 `pindou-android-debug-apk`，保留 30 天）。去仓库 Actions 页 → 选该次运行 → 底部 Artifacts 下载 zip 解压安装；调试签名、包名 `com.douzhipu.pindou`，正式上架仍用 EAS Build。2026-12-20 第 1 次运行成功（约 7 分钟，首次含 Gradle 依赖下载），真机测试仍待办。`mobile/README.md` 已补充该流程说明。
 - 云端打包（无需本机 Android SDK）：`npx eas-cli` 登录后 `eas build:configure`，`eas build -p android --profile preview` 出 APK。仓库未提交 `android/` 与 `node_modules/`，克隆后 `npm install` 即可。
 - 手机连接电脑局域网站点：先跑 `bin\start-web-lan.bat`（0.0.0.0:8188）与 `bin\start-collab-lan.bat`（0.0.0.0:8081，`PINDOU_WS_HOST=0.0.0.0`），放行 Windows 防火墙，在 App 里填 `http://<电脑局域网IP>:8188`。实时 WS 地址由 `App::wsUrl()` 按请求 `HTTP_HOST` 推出 `ws://<IP>:8081/ws`；连不上会自动降级为轮询，不影响编辑与聊天。
 - 已知未验证项与限制见第 6 节第 17、18 条。
