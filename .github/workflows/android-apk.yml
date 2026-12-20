@@ -16,7 +16,7 @@ jobs:
   build-apk:
     name: Build release APK (Expo prebuild + Gradle, bundled JS)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: mobile
@@ -46,7 +46,24 @@ jobs:
       # 注意：assembleDebug 产出的是调试包，不会把 JS 打进 APK，必须连 Metro 才能跑（装到手机上只会停在启动图）。
       # assembleRelease 会把 JS 打包进 APK（Hermes 字节码），Expo 模板默认用 debug.keystore 签名，可直接安装离线使用。
       - name: Build release APK
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        env:
+          GRADLE_OPTS: "-Djava.net.preferIPv4Stack=true"
+        run: |
+          set +e
+          for attempt in 1 2 3; do
+            echo "::group::Gradle assembleRelease attempt $attempt"
+            ./gradlew assembleRelease --no-daemon --stacktrace \
+              -Dorg.gradle.internal.repository.max.tentatives=5 \
+              -Dorg.gradle.internal.repository.initial.backoff=1000
+            code=$?
+            echo "::endgroup::"
+            if [ "$code" -eq 0 ]; then exit 0; fi
+            echo "Gradle 构建第 $attempt 次失败（exit $code），清理缓存后重试…"
+            rm -rf .gradle build 2>/dev/null || true
+            sleep 15
+          done
+          echo "Gradle 构建连续 3 次失败"
+          exit 1
         working-directory: mobile/android
 
       - name: Verify APK contains embedded JS bundle
