@@ -640,7 +640,7 @@ export async function renderEditor(root, ctx, rawId, query) {
             <button class="btn btn-paper btn-sm" type="button" data-export aria-haspopup="true" aria-expanded="false">${icon('download')} 导出</button>
             <div class="ed-menu" data-export-menu hidden>
               <button type="button" data-export-flashcard>${icon('gift')} 导出拼豆闪卡…</button>
-              <button type="button" data-export-png>${icon('image')} 导出图纸 PNG…</button>
+              <button type="button" data-export-png>${icon('image')} 导出 PNG（进度 / 成品 / 色号图纸）…</button>
               <button type="button" data-export-json>${icon('file')} 图纸文件 .pindou.json</button>
               <button type="button" data-export-copy>${icon('copy')} 复制用色清单</button>
             </div>
@@ -4111,7 +4111,14 @@ export async function renderEditor(root, ctx, rawId, query) {
   function openFlashcardDialog() {
     closeExport();
     try {
-      openFlashcardExport(currentPattern());
+      const full = currentPattern();
+      // 只展示已经拼好的豆子：未拼的格子置空（闪卡背景透明，只留下已放上去的豆子）
+      const progressOnly = { ...full, cells: full.cells.map((c, i) => (placed[i] ? c : -1)) };
+      openFlashcardExport(full, {
+        progressPattern: progressOnly,
+        placedCount,
+        totalBeads: statsSnapshot.beads,
+      });
     } catch (err) {
       toast('闪卡导出打不开，请刷新后再试一次', 'error');
     }
@@ -4121,6 +4128,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     closeExport();
     const maxDim = Math.max(W, H, 1);
     const snap = statsFromCells(cells);
+    const placedNow = Math.min(snap.beads, placedCount);
     const estimate = (scale) => {
       const cell = exportCellSize(W, H, scale);
       const edge = maxDim * cell + 92;
@@ -4133,12 +4141,18 @@ export async function renderEditor(root, ctx, rawId, query) {
     ];
     let scale = 2;
     let styleKey = 'bead';
+    // 默认跟随画布上的「预览成品」开关：开着导完整成品，关着导当前拼好的进度；也可以在弹窗里手动切换
+    let content = viewPrefs.preview ? 'full' : 'progress';
+    const contentOpts = [
+      ['progress', 'eye', '当前拼好的进度', `只把已经放上去的豆子画成豆子（${fmtNum(placedNow)} / ${fmtNum(snap.beads)} 颗），还没拼的格子保留半透明图纸底稿`],
+      ['full', 'sparkles', '完整成品', '整张图纸按当前豆子样式渲染，成品观感（和开着「预览成品」看到的一样）'],
+    ];
     const modal = openModal({
       className: 'modal-png',
       content: `<div class="export-dialog">
         <span class="hand-tag">EXPORT SHEET</span>
         <h3>导出 PNG</h3>
-        <p>《${esc(pattern.title || '未命名图纸')}》· ${W}×${H} 格 · ${snap.beads} 颗豆子 · ${snap.colors} 个颜色。成品效果图随时发；要打印对照着拼，就选「色号图纸」单独做一张图纸。</p>
+        <p>《${esc(pattern.title || '未命名图纸')}》· ${W}×${H} 格 · ${snap.beads} 颗豆子 · ${snap.colors} 个颜色。导出内容默认跟随画布的「预览成品」开关（开着导完整成品，关着导当前拼好的进度），也可以在下面手动切换。</p>
         <div class="export-options" data-png-scales>
           ${scaleOpts
             .map(
@@ -4156,10 +4170,22 @@ export async function renderEditor(root, ctx, rawId, query) {
           </label>
           <label class="export-opt ${styleKey === 'chart' ? 'is-active' : ''}" data-png-style="chart">
             <input type="radio" name="png-style" value="chart" ${styleKey === 'chart' ? 'checked' : ''}>
-            <div><b>${icon('grid')} 色号图纸</b><small>单独做图纸：色块 + 色号 + 网格线，打印对照拼</small></div>
+            <div><b>${icon('grid')} 色号图纸</b><small>单独做图纸：色块 + 色号 + 网格线，打印对照拼（始终导出完整图纸）</small></div>
           </label>
         </div>
+        <div class="export-style-row" data-png-contents>
+          ${contentOpts
+            .map(
+              ([v, ic, label, note]) => `<label class="export-opt ${v === content ? 'is-active' : ''}" data-png-content="${v}">
+                <input type="radio" name="png-content" value="${v}" ${v === content ? 'checked' : ''}>
+                <div><b>${icon(ic)} ${label}</b><small>${note}</small></div>
+              </label>`
+            )
+            .join('')}
+        </div>
         <label class="export-check" data-png-codes-row style="${styleKey === 'chart' ? '' : 'display:none'}"><input type="checkbox" data-png-codes checked> 在每个格子上标注色号（关掉后只保留色块）</label>
+        <label class="export-check" data-png-guide-row style="${content === 'progress' ? '' : 'display:none'}"><input type="checkbox" data-png-guide-codes checked> 未拼的格子也标上色号（方便接着对照拼）</label>
+        <label class="export-check" data-png-blank-row style="${content === 'progress' ? '' : 'display:none'}"><input type="checkbox" data-png-guide-blank> 未拼的格子留空（只画已经拼好的豆子，不显示半透明底稿）</label>
         <label class="export-check"><input type="checkbox" data-png-frame checked> 带上标题、尺寸统计与纸张底纹（关闭后只导出纯网格）</label>
         <div class="adm-form-actions" style="margin-top:2px">
           <button class="btn btn-paper" type="button" data-png-cancel>取消</button>
@@ -4168,6 +4194,20 @@ export async function renderEditor(root, ctx, rawId, query) {
       </div>`,
       onMount(body, m) {
         const codesRow = body.querySelector('[data-png-codes-row]');
+        const guideRow = body.querySelector('[data-png-guide-row]');
+        const blankRow = body.querySelector('[data-png-blank-row]');
+        const contentRow = body.querySelector('[data-png-contents]');
+        const guideCodesBox = body.querySelector('[data-png-guide-codes]');
+        const blankBox = body.querySelector('[data-png-guide-blank]');
+        const syncRows = () => {
+          const chart = styleKey === 'chart';
+          if (codesRow) codesRow.style.display = chart ? '' : 'none';
+          if (contentRow) contentRow.style.display = chart ? 'none' : '';
+          const progress = !chart && content === 'progress';
+          if (guideRow) guideRow.style.display = progress ? '' : 'none';
+          if (blankRow) blankRow.style.display = progress ? '' : 'none';
+          if (guideCodesBox) guideCodesBox.disabled = !!blankBox?.checked;
+        };
         body.querySelectorAll('[data-png-scale]').forEach((opt) => {
           opt.addEventListener('click', () => {
             scale = Number(opt.dataset.pngScale) || 2;
@@ -4178,14 +4218,26 @@ export async function renderEditor(root, ctx, rawId, query) {
           opt.addEventListener('click', () => {
             styleKey = opt.dataset.pngStyle === 'chart' ? 'chart' : 'bead';
             body.querySelectorAll('[data-png-style]').forEach((o) => o.classList.toggle('is-active', o === opt));
-            if (codesRow) codesRow.style.display = styleKey === 'chart' ? '' : 'none';
+            syncRows();
           });
         });
+        body.querySelectorAll('[data-png-content]').forEach((opt) => {
+          opt.addEventListener('click', () => {
+            content = opt.dataset.pngContent === 'full' ? 'full' : 'progress';
+            body.querySelectorAll('[data-png-content]').forEach((o) => o.classList.toggle('is-active', o === opt));
+            syncRows();
+          });
+        });
+        blankBox?.addEventListener('change', syncRows);
+        syncRows();
         body.querySelector('[data-png-cancel]')?.addEventListener('click', () => m.close());
         body.querySelector('[data-png-go]')?.addEventListener('click', () => {
           const showCodes = !!body.querySelector('[data-png-codes]')?.checked;
+          const guideCodes = !!guideCodesBox?.checked;
+          const blankGuide = !!blankBox?.checked;
           const withFrame = !!body.querySelector('[data-png-frame]')?.checked;
           const chart = styleKey === 'chart';
+          const progress = !chart && content === 'progress';
           m.close();
           try {
             exportPatternPng(currentPattern(), {
@@ -4195,8 +4247,16 @@ export async function renderEditor(root, ctx, rawId, query) {
               withFrame,
               chart,
               style: chart ? 'chart' : normalizeCellStyle(pattern.cell_style),
+              content: progress ? 'progress' : 'full',
+              placed: progress ? placed : null,
+              guide: !blankGuide,
+              guideCodes: progress && !blankGuide && guideCodes,
             });
-            toast(`正在生成 ${scale}× ${chart ? '色号图纸' : '豆子效果'} PNG${withFrame ? '' : '（纯网格）'}，稍等一下就会开始下载`, 'info', 2600);
+            toast(
+              `正在生成 ${scale}× ${chart ? '色号图纸' : progress ? (blankGuide ? '当前拼好的豆子' : '当前拼好的进度') : '完整成品'} PNG${withFrame ? '' : '（纯网格）'}，稍等一下就会开始下载`,
+              'info',
+              2600
+            );
           } catch (err) {
             toast('导出 PNG 失败，请再试一次', 'error');
           }

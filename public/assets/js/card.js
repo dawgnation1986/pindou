@@ -697,9 +697,18 @@ export function exportFlashcardImage(pattern) {
 /* 导出弹窗：选择 HTML 或图片                                            */
 /* ------------------------------------------------------------------ */
 
-export function openFlashcardExport(pattern) {
+export function openFlashcardExport(pattern, options = {}) {
   const d = cardData(pattern);
+  const progressPattern = options.progressPattern || null;
+  const placedCount = Number(options.placedCount) || 0;
+  const totalBeads = Number(options.totalBeads) || 0;
   let kind = 'html';
+  let progressOnly = false;
+  const activePattern = () => (progressOnly && progressPattern ? progressPattern : pattern);
+  const progressRow =
+    progressPattern && placedCount > 0
+      ? `<label class="export-check" data-fc-progress-row><input type="checkbox" data-fc-progress> 只展示已经拼好的豆子（当前进度 ${fmtNum(placedCount)} / ${fmtNum(totalBeads)} 颗），还没拼的格子留空</label>`
+      : '';
   return openModal({
     className: 'modal-png modal-card-export',
     content: `<div class="export-dialog fc-export">
@@ -717,6 +726,7 @@ export function openFlashcardExport(pattern) {
           <div><b>闪卡图片 PNG</b><small>1080×1512 高清全息卡面，存相册、发朋友圈或打印出来收藏。</small></div>
         </label>
       </div>
+      ${progressRow}
       <div class="adm-form-actions" style="margin-top:2px">
         <button class="btn btn-paper" type="button" data-fc-cancel>取消</button>
         <button class="btn btn-ink" type="button" data-fc-go>${icon('download')} 生成并下载闪卡</button>
@@ -731,6 +741,10 @@ export function openFlashcardExport(pattern) {
           if (radio) radio.checked = true;
         });
       });
+      const progressBox = body.querySelector('[data-fc-progress]');
+      progressBox?.addEventListener('change', () => {
+        progressOnly = !!progressBox.checked;
+      });
       body.querySelector('[data-fc-cancel]')?.addEventListener('click', () => m.close());
       const goBtn = body.querySelector('[data-fc-go]');
       goBtn?.addEventListener('click', async () => {
@@ -739,12 +753,13 @@ export function openFlashcardExport(pattern) {
         goBtn.disabled = true;
         goBtn.innerHTML = `${icon('sparkles')} 正在生成闪卡…`;
         try {
+          const pat = activePattern();
           if (kind === 'image') {
-            await exportFlashcardImage(pattern);
-            toast('闪卡图片已开始下载：1080×1512 高清全息 PNG', 'success', 3000);
+            await exportFlashcardImage(pat);
+            toast(`闪卡图片已开始下载：1080×1512 高清全息 PNG${progressOnly ? '（只含已拼好的豆子）' : ''}`, 'success', 3000);
           } else {
-            exportFlashcardHtml(pattern);
-            toast('全息闪卡 HTML 已开始下载，双击打开就能旋转、翻面', 'success', 3000);
+            exportFlashcardHtml(pat);
+            toast(`全息闪卡 HTML 已开始下载${progressOnly ? '（只含已拼好的豆子）' : ''}，双击打开就能旋转、翻面`, 'success', 3000);
           }
           m.close();
         } catch (err) {

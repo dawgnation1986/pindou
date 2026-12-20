@@ -929,9 +929,29 @@ export function renderPatternArt(canvas, pattern, options = {}) {
     return colors.get(idx);
   };
 
+  // 进度模式（options.placed）：只把已经放上去的格子画成豆子，还没拼的设计格保留半透明图纸底稿
+  // （图纸模式 chart 不参与进度，始终按完整设计出图）
+  const placed = !chart && options.placed && options.placed.length >= w * h ? options.placed : null;
+  const progressGuide = !placed || options.guide !== false;
+  const guideCodes = placed && progressGuide && options.guideCodes === true;
+
   for (let iy = 0; iy < h; iy++) {
     for (let ix = 0; ix < w; ix++) {
-      const idx = cells[iy * w + ix];
+      const i = iy * w + ix;
+      const idx = cells[i];
+      if (placed && !placed[i]) {
+        // 还没拼的设计格：默认按半透明图纸底稿画（可选标色号）；options.guide === false 时留空只保留已拼豆子
+        if (!progressGuide) continue;
+        if (idx !== undefined && idx >= 0) {
+          drawGuideCell(ctx, ox + ix * cell, oy + iy * cell, cell, colorOf(idx), guideCodes, null, 0);
+        } else if (grid && cell >= 6) {
+          ctx.fillStyle = 'rgba(63, 42, 29, 0.1)';
+          ctx.beginPath();
+          ctx.arc(ox + ix * cell + cell / 2, oy + iy * cell + cell / 2, Math.max(0.8, cell * 0.055), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        continue;
+      }
       if (idx === undefined || idx < 0) {
         if (!chart && grid && cell >= 6) {
           ctx.fillStyle = 'rgba(63, 42, 29, 0.1)';
@@ -951,6 +971,7 @@ export function renderPatternArt(canvas, pattern, options = {}) {
     for (let iy = 0; iy < h; iy++) {
       for (let ix = 0; ix < w; ix++) {
         const i = iy * w + ix;
+        if (placed && !placed[i]) continue;
         const idx = cells[i];
         const label = labels[i];
         if (idx === undefined || idx < 0 || !label) continue;
@@ -1043,12 +1064,28 @@ export function exportPatternPng(pattern, options = {}) {
   const showCodes = chart && options.showCodes !== false;
   const withFrame = options.withFrame !== false;
   const style = normalizeCellStyle(options.style === 'chart' ? 'bead' : options.style || pattern.cell_style || 'bead');
+  // 导出内容：progress = 只导出已经拼好的豆子（未拼的格子保留半透明图纸底稿）；默认完整成品
+  const placed = !chart && options.placed && options.placed.length >= w * h ? options.placed : null;
+  const progressMode = !!placed && options.content === 'progress';
+  const progressGuide = progressMode && options.guide !== false;
+  const guideCodes = progressGuide && options.guideCodes !== false;
   const tmp = document.createElement('canvas');
-  renderPatternArt(tmp, pattern, { cellSize, palette, background: withFrame, showCodes, style, chart });
+  renderPatternArt(tmp, pattern, {
+    cellSize,
+    palette,
+    background: withFrame,
+    showCodes,
+    style,
+    chart,
+    placed: progressMode ? placed : null,
+    guide: progressGuide,
+    guideCodes,
+  });
   const baseName = `${safeFileName(pattern.title || '拼豆图纸')}_${w}x${h}${scale > 1 ? `_${scale}x` : ''}`;
   if (!withFrame) {
+    const suffix = progressMode ? '纯进度' : chart ? '纯图纸' : '纯豆子效果';
     tmp.toBlob((blob) => {
-      if (blob) downloadBlob(blob, `${baseName}_${chart ? '纯图纸' : '纯豆子效果'}.png`);
+      if (blob) downloadBlob(blob, `${baseName}_${suffix}.png`);
     }, 'image/png');
     return;
   }
@@ -1071,19 +1108,43 @@ export function exportPatternPng(pattern, options = {}) {
   ctx.font = '500 20px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = 'rgba(63, 42, 29, 0.72)';
   const stats = statsFromCells(pattern.cells);
-  const info = `${w}×${h} 格 · ${stats.beads} 颗豆子 · ${stats.colors} 个颜色 · ${boardsCount(w, h)} 块小板`;
+  let info;
+  if (progressMode) {
+    let placedCount = 0;
+    let totalBeads = 0;
+    for (let i = 0; i < w * h; i++) {
+      const c = pattern.cells[i];
+      if (c === undefined || c < 0) continue;
+      totalBeads++;
+      if (placed[i]) placedCount++;
+    }
+    const pct = totalBeads > 0 ? Math.round((placedCount / totalBeads) * 100) : 0;
+    info = `${w}×${h} 格 · 已拼 ${placedCount} / ${totalBeads} 颗（${pct}%） · ${stats.colors} 个颜色 · ${boardsCount(w, h)} 块小板`;
+  } else {
+    info = `${w}×${h} 格 · ${stats.beads} 颗豆子 · ${stats.colors} 个颜色 · ${boardsCount(w, h)} 块小板`;
+  }
   ctx.fillText(info, margin, margin + 66);
   ctx.textAlign = 'right';
   ctx.font = '700 24px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = '#8C5A3C';
-  ctx.fillText(chart ? '豆纸铺 · 拼豆色号图纸' : '豆纸铺 · 拼豆效果图', final.width - margin, margin + 34);
+  ctx.fillText(
+    progressMode ? '豆纸铺 · 当前拼豆进度' : chart ? '豆纸铺 · 拼豆色号图纸' : '豆纸铺 · 拼豆效果图',
+    final.width - margin,
+    margin + 34
+  );
   ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
-  const subline = chart
-    ? showCodes
-      ? '按格取豆，拼好后盖烘焙纸中温熨烫'
-      : '按颜色取豆，拼好后盖烘焙纸中温熨烫'
-    : '成品观感 · 与豆仓、闪卡使用同一套豆子样式';
+  const subline = progressMode
+    ? !progressGuide
+      ? '只画已经拼好的豆子，还没拼的格子留空'
+      : guideCodes
+        ? '半透明格子是还没拼的图纸格，底部色号方便接着对照拼'
+        : '半透明格子是还没拼的图纸格，已拼好的按实际颜色显示'
+    : chart
+      ? showCodes
+        ? '按格取豆，拼好后盖烘焙纸中温熨烫'
+        : '按颜色取豆，拼好后盖烘焙纸中温熨烫'
+      : '成品观感 · 与豆仓、闪卡使用同一套豆子样式';
   ctx.fillText(subline, final.width - margin, margin + 64);
 
   ctx.drawImage(tmp, margin, margin + headerH);
@@ -1092,15 +1153,22 @@ export function exportPatternPng(pattern, options = {}) {
   ctx.textAlign = 'left';
   ctx.font = '500 17px "LXGW WenKai", "Microsoft YaHei", sans-serif';
   ctx.fillStyle = 'rgba(63, 42, 29, 0.6)';
-  const footnote = chart
-    ? showCodes
-      ? '虚线为 29×29 小板分界；每个格子里的字母数字就是豆子的色号。'
-      : '虚线为 29×29 小板分界；本图未标注色号，可对照豆仓里的用色清单。'
-    : '虚线为 29×29 小板分界；这是豆子效果版式，要带色号的对照图纸请在导出时另选「色号图纸」。';
+  const footnote = progressMode
+    ? !progressGuide
+      ? '虚线为 29×29 小板分界；这是当前拼豆进度图，只包含已经拼好的豆子（还没拼的格子留空）。'
+      : '虚线为 29×29 小板分界；这是当前拼豆进度图，未拼的格子保留半透明图纸底稿。'
+    : chart
+      ? showCodes
+        ? '虚线为 29×29 小板分界；每个格子里的字母数字就是豆子的色号。'
+        : '虚线为 29×29 小板分界；本图未标注色号，可对照豆仓里的用色清单。'
+      : '虚线为 29×29 小板分界；这是豆子效果版式，要带色号的对照图纸请在导出时另选「色号图纸」。';
   ctx.fillText(footnote, margin, final.height - margin - 12);
 
   final.toBlob((blob) => {
-    if (blob) downloadBlob(blob, `${baseName}_${chart ? '图纸' : '豆子效果'}.png`);
+    if (blob) {
+      const suffix = progressMode ? '进度' : chart ? '图纸' : '豆子效果';
+      downloadBlob(blob, `${baseName}_${suffix}.png`);
+    }
   }, 'image/png');
 }
 

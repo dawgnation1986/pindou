@@ -22,6 +22,13 @@
 | 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；地址页支持**随时更换地址**（右上角「更换地址」）、`/api/health` 连接测试（失败可「仍然打开」）、最近 6 个历史地址芯片；未写协议时内网地址自动补 `http://`、其它域名补 `https://`；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat`，外网测试用根目录 `start-tunnel.bat`；**GitHub Actions** 工作流 `.github/workflows/android-apk.yml`（Node 22 + JDK 17 → `npm ci` → `expo prebuild --platform android --no-install` → `gradlew assembleRelease` → 校验内嵌 JS bundle → 上传），push `mobile/**` 自动触发或 Actions 页手动 Run workflow，Artifact `pindou-android-release-apk` 含 `app-release.apk`（release 构建，**内嵌 Hermes JS，装到手机可直接打开**；签名用 Expo 模板默认 `debug.keystore`，仅适合测试；30 天过期。旧 `assembleDebug` 的 `pindou-android-debug-apk` 因不内嵌 JS 只停在启动图，已弃用）。run #6（`4f291e1`）产物已验证（含 1,316,828 字节 `assets/index.android.bundle`），本机另存一份 `mobile/dist/pindou-android-release.apk`（68,543,200 字节，已 gitignore） |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
+**第十四轮修订摘要（2026-12-20 晚，导出当前拼好的进度）**
+
+1. **预览成品与导出一致**：画布「预览成品」开关之前对导出无效（导出永远给完整设计）。现在 PNG 导出弹窗新增「导出内容」：**当前拼好的进度** / **完整成品**，默认跟随「预览成品」开关（开着导完整成品，关着导当前拼好的进度），也可在弹窗手动切换；选「色号图纸」时始终导完整图纸。
+2. **进度 PNG**：`pixel.js` 的 `renderPatternArt()` 支持 `placed / guide / guideCodes`——已拼格按实际豆子色（含错色覆盖）画豆子，未拼设计格画半透明底稿（可标色号或留空），空白格留空；`exportPatternPng()` 支持 `content:'progress'`，信息行显示「已拼 X / Y 颗（pct%）」，文件名 `…_进度.png` / `…_纯进度.png`；弹窗有「未拼的格子也标上色号」「未拼的格子留空」两个勾选（留空时自动禁用标色号）。
+3. **闪卡**：`openFlashcardExport(pattern, { progressPattern, placedCount, totalBeads })` 新增「只展示已经拼好的豆子（当前进度 X / Y 颗）」勾选，HTML / PNG 闪卡都可只画已拼豆子；未传参数时行为不变。
+4. **验证**：隔离 8198 + 无头 Chrome 9335，21/21 通过、0 报错（默认跟随预览开关、切换显隐、进度/成品逐格像素对比、留空模式、闪卡不透明像素 5,550 vs 16,650、手机 390×844 与桌面 1440×960 截图走查）。
+
 **第十三轮修订摘要（2026-12-20 晚，一键完成）**
 
 1. **一键填满 → 一键完成（按图纸补全）**：`PatternService::autoFill()` 去掉 `mode`（`color|nearest`）与 `color` 入参和就近扩散，改为只处理「图纸上有设计色（`cells[i] >= 0`）但进度位为 0」的格子：逐格置进度位为 1 并清掉该格的错色覆盖，让它们按图纸原本颜色显示成豆子；**不改设计色 `cells`**，已填格（包括放错颜色的豆子）与空白格都不动。空白画布 422 `no_design`、已全部完成 422 `already_done`；写 `progress / bead_colors / progress_rev+1 / revision+1 / auto_filled=1 / auto_fill_at`（首次时间保留），不写 `cells / beads / colors_count`；`pattern_ops` 插入 `ops_json='[]'` 占位行保持 revision 连续；首次标记写系统聊天「用『一键完成』按图纸补全了 N 格…」，广播 `reset` 附带 `progress / progress_rev / progress_placed / bead_colors`；返回 `{filled, mode:'pattern', revision, beads, colors_count, auto_filled:true, auto_fill_at, progress, progress_rev, bead_colors, updated_at, cells}`。路由仍为 `POST /api/patterns/{id}/auto-fill`。
