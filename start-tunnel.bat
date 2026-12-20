@@ -48,7 +48,7 @@ echo 下面日志里会出现形如  https://xxxx-xxxx.trycloudflare.com  的地
 echo 把它填进手机 App 右上角「地址」即可远程访问（每次重启地址都会变）。
 echo 使用期间请保持本窗口开启；按 Ctrl+C 可关闭隧道（代理窗口可一并关掉）。
 echo.
-"%CLOUDFLARED%" tunnel --no-autoupdate --url "http://127.0.0.1:%TUNNEL_PROXY_PORT%"
+"%CLOUDFLARED%" tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --url "http://127.0.0.1:%TUNNEL_PROXY_PORT%"
 echo.
 echo 隧道已停止。
 pause

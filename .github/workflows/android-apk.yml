@@ -52,9 +52,9 @@ jobs:
       - name: Verify APK contains embedded JS bundle
         run: |
           set -e
-          APK=mobile/android/app/build/outputs/apk/release/app-release.apk
-          ls -lh "$APK"
-          unzip -l "$APK" | grep -E 'assets/index\.android\.bundle' || (echo "APK 里没有内嵌 JS bundle，安装后会停在启动图！" && exit 1)
+          path="android/app/build/outputs/apk/release/app-release.apk"
+          ls -lh "$path"
+          unzip -l "$path" | grep -E 'assets/index\.android\.bundle' || (echo "APK 里没有内嵌 JS bundle，安装后会停在启动图！" && exit 1)
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

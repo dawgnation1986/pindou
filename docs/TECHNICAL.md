@@ -924,3 +924,13 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - **验证**：`@babel/parser`（`plugins:['jsx']`）解析 `App.js` 通过；未在真机 / 模拟器运行（推送到 `mobile/**` 后 GitHub Actions 重新构建 APK 供真机安装测试）。
 
 
+
+### 21.4 补丁：开屏 / 加载保险、APK 改用 release 构建、隧道限流备用
+
+- **开屏保险（`mobile/App.js`）**：
+  - 模块顶部 `SplashScreen.preventAutoHideAsync()` 后再挂一个 3.5 秒 `setTimeout(() => SplashScreen.hideAsync())`，防止任何异常路径让原生启动图永不收起。
+  - `MainApp` 初始化 `useEffect` 第一行即 `SplashScreen.hideAsync()`；读取 `AsyncStorage` + 历史地址使用 `Promise.race([..., 2100ms 超时返回空])`，另有 `failsafe` 2.2 秒计时器兜底 `setHydrated(true)`，`finally` 再次 `hideAsync()`，保证不会停留在「启动图或空白」。
+  - 新增 `AppErrorBoundary`（class 组件）：`getDerivedStateFromError` 接管渲染错误、`componentDidCatch` 收起启动图；兜底界面显示「界面没有正常启动」+ 错误详情 + 「重新加载」（`resetKey+1` 重新挂载子树）与「清除地址并重新填写」（删除 `pindou_base_url` 后重试）。`App()` 返回 `<AppErrorBoundary><MainApp /></AppErrorBoundary>`。
+  - WebView 加载超时：`loadTimerRef/armLoadTimer()/clearLoadTimer()`，`onLoadStart` 起 20 秒计时器，到期 `setLoading(false)` + `setLoadError('页面打开超时了…可以更换地址')`；`onLoadEnd` 清计时器并清除超时类错误；`onError` / `onHttpError(>=500)` 也清计时器；卸载时清理。地址页映射：`onError` 展示原因 + 「更换地址」「重试」。
+- **APK 必须 release 构建**：`assembleDebug` 调试包按 RN 规则不内嵌 JS，只连 Metro（`localhost:8081`），独立安装只会停在启动图。工作流改为 `./gradlew assembleRelease --no-daemon --stacktrace`（Expo 模板默认用 `debug.keystore` 签名，可直接安装离线运行），新增校验步骤 `unzip -l android/app/build/outputs/apk/release/app-release.apk | grep assets/index\.android\.bundle`（步骤工作目录是 `mobile`，路径不能写 `mobile/android/...`），Artifact `pindou-android-release-apk` 内含 `app-release.apk`。
+- **隧道**：Cloudflare quick tunnel 本机出现 QUIC 掉线（`Failed to dial a quic connection … timeout: no recent network activity`）后重开被限流（`429 Too Many Requests` / `error code: 1015`）；`start-tunnel.bat` 改为 `--protocol http2 --edge-ip-version 4` 以避开 UDP/QUIC。限流期间备用 Serveo SSH 反向隧道 `ssh -tt -o ServerAliveInterval=30 -R 80:127.0.0.1:8190 serveo.net`（地址形如 `https://<hash>-<ip>.serveousercontent.com`，断线重连会变），同样经 `bin/tunnel-proxy.mjs` 单端口转发，实测 `/api/health` 200、`/api/config` 的 `ws_url` 为 `wss://<域名>/ws`、WebSocket 升级可握手。

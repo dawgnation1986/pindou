@@ -37,6 +37,10 @@ const COLOR = {
 };
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+// 开屏保险：万一初始化流程卡住，最多 3.5 秒也强制收起原生启动图，露出应用内界面（地址页 / 错误兜底）
+setTimeout(() => {
+  SplashScreen.hideAsync().catch(() => {});
+}, 3500);
 
 /** 把用户输入的地址整理成可加载的站点根地址；不合法返回空串 */
 function normalizeBaseUrl(raw) {
@@ -339,14 +343,22 @@ function MainApp() {
   const [loadError, setLoadError] = useState('');
   const webRef = useRef(null);
   const canGoBackRef = useRef(false);
+  const loadTimerRef = useRef(null);
 
   useEffect(() => {
     let alive = true;
+    // 不等存储读取，先把原生启动图收起，立刻显示应用内的加载/地址界面
+    SplashScreen.hideAsync().catch(() => {});
+    // 保险：存储读取最多等 2.2 秒，超时也进入地址页，不会卡死在开屏
+    const failsafe = setTimeout(() => {
+      if (alive) setHydrated(true);
+    }, 2200);
     (async () => {
       try {
-        const [savedRaw, hist] = await Promise.all([
-          AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
-          readHistory(),
+        const timeout = new Promise((resolve) => setTimeout(() => resolve([null, []]), 2100));
+        const [savedRaw, hist] = await Promise.race([
+          Promise.all([AsyncStorage.getItem(STORAGE_KEY).catch(() => null), readHistory()]),
+          timeout,
         ]);
         const saved = normalizeBaseUrl(savedRaw);
         if (alive) {
@@ -363,6 +375,7 @@ function MainApp() {
     })();
     return () => {
       alive = false;
+      clearTimeout(failsafe);
     };
   }, []);
 
@@ -469,6 +482,25 @@ function MainApp() {
     [baseUrl, origin]
   );
 
+  const clearLoadTimer = useCallback(() => {
+    if (loadTimerRef.current) {
+      clearTimeout(loadTimerRef.current);
+      loadTimerRef.current = null;
+    }
+  }, []);
+
+  // WebView 加载超时保险：超过 20 秒仍没加载完就弹出重试 / 更换地址，避免一直白屏或停在启动图
+  const armLoadTimer = useCallback(() => {
+    clearLoadTimer();
+    loadTimerRef.current = setTimeout(() => {
+      loadTimerRef.current = null;
+      setLoading(false);
+      setLoadError('页面打开超时了（大约 20 秒还没加载完）。请检查网络或地址，也可以直接更换地址。');
+    }, 20000);
+  }, [clearLoadTimer]);
+
+  useEffect(() => () => clearLoadTimer(), [clearLoadTimer]);
+
   const reload = useCallback(() => {
     setLoadError('');
     setLoading(true);
@@ -549,10 +581,16 @@ function MainApp() {
           onLoadStart={() => {
             setLoading(true);
             setLoadError('');
+            armLoadTimer();
           }}
-          onLoadEnd={() => setLoading(false)}
+          onLoadEnd={() => {
+            setLoading(false);
+            clearLoadTimer();
+            setLoadError((prev) => (prev && prev.startsWith('页面打开超时') ? '' : prev));
+          }}
           onError={(event) => {
             setLoading(false);
+            clearLoadTimer();
             const desc = event && event.nativeEvent ? event.nativeEvent.description : '';
             setLoadError(desc || '打不开这个地址');
           }}
@@ -560,6 +598,7 @@ function MainApp() {
             const code = event && event.nativeEvent ? event.nativeEvent.statusCode : 0;
             if (code >= 500) {
               setLoading(false);
+              clearLoadTimer();
               setLoadError(`服务器返回 HTTP ${code}`);
             }
           }}
@@ -595,12 +634,64 @@ function MainApp() {
   );
 }
 
+/** 页面级兜底：就算界面某处抛错，也能收起开屏并给出「重新加载 / 清除地址」的出路 */
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null, resetKey: 0 };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch() {
+    SplashScreen.hideAsync().catch(() => {});
+  }
+  retry = () => {
+    this.setState((s) => ({ error: null, resetKey: s.resetKey + 1 }));
+  };
+  resetAddress = async () => {
+    try {
+      await AsyncStorage.removeItem(STORAGE_KEY);
+    } catch (err) {
+      /* 忽略 */
+    }
+    this.retry();
+  };
+  render() {
+    if (!this.state.error) {
+      return <React.Fragment key={this.state.resetKey}>{this.props.children}</React.Fragment>;
+    }
+    const detail = String((this.state.error && this.state.error.message) || this.state.error || '未知错误');
+    return (
+      <View style={styles.fatalWrap}>
+        <View style={styles.brandRow}>
+          <View style={styles.brandDot} />
+          <Text style={styles.brandTitle}>豆纸铺</Text>
+        </View>
+        <Text style={styles.errorTitle}>界面没有正常启动</Text>
+        <Text style={styles.errorBody}>
+          开屏已经被跳过，你可以直接重试；如果一直这样，先清除保存的服务器地址，重新填一个地址（比如隧道 https 地址）再进入。
+        </Text>
+        <Text style={styles.fatalDetail} selectable numberOfLines={5}>{detail}</Text>
+        <Pressable onPress={this.retry} style={({ pressed }) => [styles.primaryBtn, pressed && styles.primaryBtnPressed]}>
+          <Text style={styles.primaryBtnText}>重新加载</Text>
+        </Pressable>
+        <Pressable onPress={this.resetAddress} style={styles.ghostBtn}>
+          <Text style={styles.ghostBtnText}>清除地址并重新填写</Text>
+        </Pressable>
+      </View>
+    );
+  }
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" backgroundColor={COLOR.paper} />
       <SafeAreaView style={styles.safe} edges={['top', 'left', 'right', 'bottom']}>
-        <MainApp />
+        <AppErrorBoundary>
+          <MainApp />
+        </AppErrorBoundary>
       </SafeAreaView>
     </SafeAreaProvider>
   );
@@ -610,6 +701,11 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLOR.paper },
   flex: { flex: 1 },
   boot: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLOR.paper },
+  fatalWrap: { flex: 1, justifyContent: 'center', paddingHorizontal: 26, paddingVertical: 28, backgroundColor: COLOR.paper },
+  fatalDetail: {
+    marginTop: 12, padding: 10, borderRadius: 10, backgroundColor: '#F7EBDD',
+    color: COLOR.inkSoft, fontSize: 12, lineHeight: 18,
+  },
 
   setupWrap: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 26, paddingVertical: 28 },
   brandRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },

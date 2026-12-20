@@ -77,6 +77,25 @@ cd android && ./gradlew assembleRelease
 - **说明**：这里用的是 **release 构建**（不是 debug）：Expo 预生成的 `android/app/build.gradle` 里 `release` 默认用 `debug.keystore` 签名，APK 内已经打包好 Hermes 压缩后的 JS，**装到手机直接可用、不需要电脑开 Metro**；要正式上架/长期使用请换成自己的 keystore（或走上方 EAS Build）。
 - **为什么以前那个 `app-debug.apk` 打开只停在启动图？** `assembleDebug` 是调试包，按 React Native 规则**不内嵌 JS**，运行时要去 `localhost:8081` 找 Metro 开发服务器，手机上连不到就只剩启动图。所以请改用 release 产物（Artifact 名带 `release`）。
 
+### 开屏与加载保险（不会卡死在启动图）
+
+- 原生启动图 `SplashScreen.hideAsync()` 在进入界面后立即收起，并有 3.5 秒兜底定时器：就算初始化卡住也会强制收起启动图，露出应用内界面。
+- 读取已保存地址（AsyncStorage）最多等 2.2 秒，超时也直接进入地址页，不会因为存储异常卡在开屏。
+- `AppErrorBoundary`：界面渲染抛错时显示兜底页（「重新加载」或「清除地址并重新填写」），不会只剩 logo。
+- WebView 超过 20 秒还没加载完会自动弹出错误层，提供「重试 / 更换地址」。
+- 注意：这些保险都在 JS 里生效；如果安装的是**不带 JS bundle 的 debug 包**（如旧 `app-debug.apk`），JavaScript 根本不会执行，所以必须用 release 产物 `app-release.apk`。
+
+### 备用隧道（Cloudflare 临时隧道被限流时）
+
+`cloudflared` 创建 quick tunnel 的接口偶尔会返回 `429 Too Many Requests` / `error code: 1015`（共享出口 IP 限流），等几分钟再试即可；急着测试时可以临时用 SSH 隧道（本机有 OpenSSH 客户端）：
+
+```bash
+ssh -R 80:127.0.0.1:8190 serveo.net
+# 输出 Forwarding HTTP traffic from https://xxxx.serveousercontent.com
+```
+
+把它打印的 `https://…serveousercontent.com` 填进 App 地址页即可（同样支持 `wss://域名/ws` 实时协作）；`Ctrl+C` 关闭，地址每次重连都会变。`start-tunnel.bat` 里的 cloudflared 已加 `--protocol http2 --edge-ip-version 4`，避免部分网络封 QUIC/UDP 导致隧道连上又掉线。
+
 ## 真机安装前须知（GitHub Actions 产物）
 
 - Artifact 需登录 GitHub 账号下载；下载 zip 解压得到 `app-release.apk`，传到手机（或 `adb install app-release.apk`）即可安装（需允许「安装未知来源应用」）。
