@@ -1,7 +1,8 @@
 # 豆纸铺 · 交接文档（HANDOVER）
 
 > 交接对象：后续维护者 / 运维。原理细节见 `docs/TECHNICAL.md`，本文聚焦「现在是什么状态、怎么用、坏了怎么修、还有哪些坑」。
-> 最近更新：第六轮迭代收尾（2026-12-19）：一键填满（作弊存档式永久标记「作弊补全」）+ 拼豆闪卡导出（自包含 HTML 收藏卡 / 1080×1512 PNG 闪卡）。
+> 最近更新：第八轮迭代收尾（2026-12-20）：画室「色号图纸 / 豆子效果」双视图 + PNG 导出两种版式（拼豆为主、色号图纸辅助）+ 第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）+ GitHub 公开仓库与 `mobile/` Expo 安卓 App。
+> 服务状态：截至 2026-12-20 15:40，正式 8188 / 8081 未在运行（由项目主主动关闭，端口探测 closed）；需要时用 `D:\Pdou\start.bat` 重新启动，数据与代码均完好。
 
 ---
 
@@ -9,16 +10,30 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| 正式站点 | `http://127.0.0.1:8188`（PHP 内置服务器，`public/router.php`），进程正在运行 |
-| 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`），已运行；本轮未改 `collab-server.php`，无需重启 |
-| 数据目录 | `D:\Pdou\storage`（`pindou.sqlite`、`secret.key`、`installed.lock`、`users\{id}\...`、`logs\`、`sessions\`、`tmp\`） |
+| 正式站点 | `http://127.0.0.1:8188`（PHP 内置服务器，`public/router.php`）；**当前未运行**（2026-12-20 项目主侧关闭），`D:\Pdou\start.bat` 可一键重新拉起 |
+| 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`）；**当前未运行**，随 `start.bat` 启动 |
+| 数据目录 | `D:\Pdou\storage`（`pindou.sqlite`、`secret.key`、`installed.lock`、`users\{用户名}_{id}_{注册时间}\...`、`logs\`、`sessions\`、`tmp\`） |
 | 是否已安装 | 是（`installed.lock` 存在；`/api/config` 返回 `installed:true`） |
-| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；`patterns` 15 张、`auto_filled=1` 的 0 张。本轮全部测试在隔离库完成，未写入正式库（`patterns` 已自动补 `auto_filled/auto_fill_at` 列，均为默认 0） |
-| 临时测试产物 | 已清理：隔离实例（Web 8198 / WS 8098）、无头 Chrome（9333）、`storage/tmp-e2e`、`storage/tmp-chrome` 已删除；`storage/tmp` 为空。隔离服务与无头 Chrome 进程/端口已确认关闭 |
-| 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块（新增 `card.js`）通过 |
+| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；`patterns` 15 张、`auto_filled=1` 为 0；第七轮已将 `storage/users/{id}` 迁移为命名目录 `demo_1_20261119-151539` 等 5 个。第七/八轮全部测试在隔离库完成，未写入正式库（`storage/pindou.sqlite` 663,552 字节，2026-12-20 15:10 更新记录） |
+| 临时测试产物 | 已清理：隔离实例（Web 8198 / WS 8098）、无头 Chrome（9333）、`storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/t8.mjs` 已删除；`storage/tmp` 为空。隔离服务与无头 Chrome 进程/端口已确认关闭 |
+| 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块通过；安卓 App `expo export --platform android` / `expo prebuild` / `expo-doctor 20/20` 通过 |
+| 公开仓库 | <https://github.com/dawgnation1986/pindou>（`main` 分支；`storage/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等已忽略） |
+| 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat` |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
-**本轮（第六轮）新增/修复摘要**
+**第七、八轮新增/修复摘要（2026-12-19 晚 ～ 2026-12-20）**
+
+1. **存储目录命名与访问隔离（第七轮）**：`storage/users/` 下用户目录改为 `{用户名}_{id}_{注册时间}`（如 `rain_11_20261219-155332`），旧的纯数字目录在首次连接数据库时一次性迁移并写 `storage/.userdirs_v2`；`storage/` 整目录（数据库、`secret.key`、原图/封面/头像、会话、日志）及 `/src`、`/bin`、`/docs`、隐藏文件等经 HTTP/HTTPS 一律 404（`public/router.php` 拦截 + `storage/.htaccess`、`storage/users/.htaccess` 兜底）；封面与头像只通过 `/media/cover/{token}.png`、`/media/avatar/{id}/{token}.png` 白名单令牌访问。目录命名与迁移集中在 `App::userDirName()` / `App::userDirCandidates()` / `App::userDirNameFor()`（`src/App.php`），删除用户时由 `Admin.php` 按候选目录一并清理。
+2. **全站路由过渡动画（第七轮）**：SPA 切换时为 `.route-view` 加 `is-ready` 触发 `pageReveal`（淡入 + 上浮 0.42s），顶部进度条同步；同一页面局部重绘不重播；`prefers-reduced-motion` 下瞬时完成；顶栏/按钮/卡片悬浮按压微交互统一。
+3. **全息 3D 拼豆闪卡重做（第七轮）**：`card.js` 重写为卡砖结构——HTML 自包含（深紫星空舞台、约 22px 厚的透明卡砖、正面奶油手帐卡 + 背面深空「豆纸铺」大字与图纸水印、虹彩镀膜随指针流动、拖动 360° 旋转、轻点卡面/「翻面」/方向键、「居中」复位）；PNG 固定 1080×1512。**卡面不印任何作弊/成就标记**（中性文案，站内详情页印章保留）。
+4. **色号图纸视图（第八轮）**：`pixel.js` 新增 `codeInkFor()`（按底色亮度在深墨 `#3F2A1D` 与奶白 `#FFFBF3` 间选自适应字色）、`fitCodeFont()`（测量超宽自动缩字号，3 位色号可塞进格）、`drawChartCell()`（整格铺基色 + 色号，`cell>=9` 且字号 `>=6.1` 才画、否则自动省略）；`renderPatternArt()` 支持 `chart` 模式（底纸 `#FFFDF8`、不画豆子底格、格线压在色块之上：细线 `rgba(63,42,29,0.13)`、每 5 格计数线 `0.28`、29 格分板虚线 `0.55` 宽 1.6 dash `[5,4]`、外框 `0.62`）；`exportPatternPng()` 新增 `style: 'flat'|'bead'`（`flat` = 色号图纸，`bead` = 豆子效果），默认 `showCodes=true`。
+5. **画室双视图（第八轮）**：`editor.js` `viewMode = 'chart' | 'bead'`（`localStorage['pindou_editor_view']` 本机记忆，不同步房间）；`.ed-viewmode` 分段按钮在画布右上角 + 快捷键 `V`；默认「色号图纸」并 `chartAutoZoom()` 按 22px 最小格宽自动放大（`CHART_MIN_CELL=22`、上限 `2.5×`，48×48 桌面约 128%）；`renderViewMode()` 写 `wrap.dataset.displayMode`（**别改回 `dataset.viewMode`**，会覆盖按钮的 `data-view-mode` 属性导致切换失效）；「适应画面」回 100% 时色号按字号自动隐藏（约 14px 格）、放大重现；豆子效果视图保持 8 种豆子样式与穿线孔。
+6. **PNG 导出弹窗加版式选择（第八轮）**：`openPngDialog()` 增 `.export-style-row[data-png-styles]` 两个单选项 `.export-opt[data-png-style="flat"|"bead"]`（默认「色号图纸」），色号复选保留（关掉只留色块）；toast 显示实际导出的版式；`enhance.css` 末尾追加 `.ed-viewmode` / `.export-style-row` / 手机适配。
+7. **GitHub 公开仓库**：根目录 `git init -b main`，`.gitignore` 排除运行数据与依赖；提交 `0cf88c5`（257 文件）推送至 <https://github.com/dawgnation1986/pindou>（`private=false`）；推送用的 PAT 未写入 `.git/config`（以一次性 `-c http.https://github.com/.extraheader` 传入）；随后提交补充 `mobile/` 与第八轮文档。
+8. **安卓 App `mobile/`**：Expo SDK 58（RN 0.88 / React 19）WebView 壳：首次启动填站点地址（AsyncStorage 持久化、`normalizeBaseUrl` 校验）、顶栏（刷新/地址/host/加载态）、安全区与返回键、外链交系统、失败遮罩与重试；注入 `DOWNLOAD_BRIDGE` 拦截 `<a download>` 的 `blob:`/`data:` 点击 → 读成 base64 → 原生 `expo-file-system` 写入 `Paths.cache/pindou-exports/` → `expo-sharing` 系统分享；`<input type="file">` 由 `react-native-webview` 自带选择器处理。`app.json`：名称「豆纸铺」、slug `pindou`、包名 `com.douzhipu.pindou`、`usesCleartextTraffic: true`（`expo-build-properties`）、启动图底色 `#FFF9EF`、自适应图标三件套（GD 重绘）；新增 `bin/start-web-lan.bat` / `bin/start-collab-lan.bat` 供手机同 Wi-Fi 访问（默认脚本仍只监听 127.0.0.1）。验证：`expo export`（638 模块）、`expo prebuild`（确认 Manifest 明文开关与包名）、`expo-doctor` 20/20；**真机/模拟器未实测**。
+9. **验证**：第八轮隔离实例（8198/8098）+ 无头 Chrome CDP 脚本 `t8.mjs` **48/48 通过**（默认图纸视图与 128% 自动缩放、色号深浅自适应与 17px 迷你 / 14px 隐藏 / 25.6px 清晰、5 格计数线与 29 格虚线/外框、空格底纸与定位点、V 键与按钮切换及刷新持久化、豆子效果穿线孔保留、图纸视图下点击编辑自动保存落库、PNG 两种版式与关闭色号（2× 2644×2760）、手机 390×844 按钮不遮挡与色号可读、桌面与手机 0 报错）；第七轮为 48/48 通过（存储目录命名与 404 隔离、过渡动画 `pageReveal`、全息闪卡离线 3D 翻面与 PNG 1080×1512）；全量 `php -l` 26 与 `node --check` 17 通过；测试脚本、隔离目录、Chrome profile 均已清理。
+
+**第六轮新增/修复摘要**
 
 1. **一键填满（作弊存档式标记）**：`patterns` 新增 `auto_filled`、`auto_fill_at` 列（`Db::migrate()` 自动补）；`PatternService::autoFill()` 提供两种模式——`color`（统一颜色填满所有空格）与 `nearest`（从已有有色格多源 BFS 就近扩散）；首次使用时写 `auto_filled=1` 与首次时间戳并广播系统消息，此后**永久保留**，继续手绘、擦除、撤销都不会清除；`duplicate()` / `fork()` 通过 `inheritCheatFlag()` 让副本继承标记与原始 `auto_fill_at`（`inheritCheatFlag()` 仅在源 `auto_filled=1` 时回写 `auto_filled=1, auto_fill_at=?`）。接口 `POST /api/patterns/{id}/auto-fill`，返回 `{filled, mode, color, revision, beads, colors_count, auto_filled:true, auto_fill_at, updated_at, cells}`；空画布 / 已填满 / 颜色缺失 / 冻结 / 封禁分别返回明确的 4xx 错误码（`empty_canvas` / `already_full` / 400 / `frozen` / `kicked`）。
 2. **实时同步与轮询降级**：`autoFill()` 在 `BEGIN IMMEDIATE` 事务内落库（`cells`、`revision`、`beads`、`colors_count`、`auto_filled`、首次 `auto_fill_at`），写 `pattern_ops`（仅记被填格），经 `Realtime::publish('pattern:'.$id, ['type'=>'reset', ...])` 广播给房间内所有人；`collab.js` 新增 `reset` 消息分发与 `getOps()` 三个分支附带 `auto_filled/auto_fill_at`，WS 离线时轮询也能同步徽标；`editor.js` 的 `applyMeta()` 处理 `auto_filled/auto_fill_at`，他人操作时弹活动气泡与 toast「XX 使用了「一键填满」…」。
@@ -195,6 +210,9 @@ D:\Pdou\stop.bat
 13. **作弊标记不可清除**：`auto_filled` 只增不减（含复制/复刻继承），没有「取消标记」接口与后台入口；老数据迁移后默认 `auto_filled=0` 会被视为手工。若业务上要允许申诉撤销，应新增管理员专用接口并同步广播 `meta`/`reset`。
 14. **闪卡是纯前端生成**：`card.js` 依赖画室/详情页已加载的 `pattern.cells` 与 `state.palette`，HTML 内嵌画面是 `data:image/png;base64`（体积随图纸尺寸增长，常规 60–130KB；100×100 约 300KB+）；卡面标题/简介按长度自动省略，字体回退到 `KaiTi` / `Microsoft YaHei`（缺字时浏览器回退），不是服务端出图；PNG 闪卡固定 1080×1512，不与成品 PNG 导出的 1×/2×/3× 尺寸联动。导出后不能从服务端重新渲染旧卡面（无存档），只能重新导出。
 15. **一键填满的广播为全量 `reset`**：为了让所有客户端一次到位，`autoFill()` 广播整张 `cells` 数组（万格级 JSON），在线房间人数很多时会瞬时放大大消息体积；轮询客户端则在下次 `/ops` 拿全量。当前定位为小房间协作，如要支撑几十人房间可改为增量 op + 客户端比较。
+16. **色号图纸的小格可读性**：色号只在 `cell >= 9` 且自适应字号 `>= 6.1px` 时绘制（约 14px 格宽以下自动只留色块），这是有意的取舍而非缺陷；默认进画室会按 22px 最小格宽自动放大，但用户点「适应画面」或手动缩小后仍会隐藏。若以后要求「任何缩放下都显示色号」，需要给色号做像素字形（点阵）而不是靠 Canvas `fillText` 缩放。PNG 导出每格最小 9px（受 3800px 单边上限约束时可能更小），大图关闭「标注色号」或提高倍率即可。色号图纸视图只是显示层，`cells`、样式、封面、闪卡都不受影响；`wrap.dataset.displayMode` 不能改名为 `dataset.viewMode`（会覆盖画布按钮的 `data-view-mode` 属性）。
+17. **安卓 App 未真机实测**：`mobile/` 仅通过 Metro 打包、prebuild 配置展开与 expo-doctor 检查，真机上的 WebView 导出桥（blob → base64 → 缓存 → 系统分享）、`<input type=file>` 选图、触屏手势与启动图/自适应图标观感尚未验证；本机没有 Android SDK / 模拟器，首次 `npm run run:android` 或 EAS 构建后请按 `mobile/README.md` 清单走一遍。App 是纯 WebView 壳，不内置站点，电脑关机/地址变化就打不开；安卓 9+ 默认禁止明文 HTTP，已在 `expo-build-properties` 打开 `usesCleartextTraffic`（仅适合局域网/调试，公网请上 HTTPS）。闪卡 HTML 导出后在 App 内点击会交系统浏览器或其他应用打开。`npm audit` 对 Expo 依赖链提示 3 个 moderate 告警，未处理。
+18. **局域网暴露面**：`bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 会把 8188/8081 监听到 `0.0.0.0`（供同 Wi-Fi 手机访问），同一局域网内任何设备都能访问站点与实时服务，且无 HTTPS；公共 Wi-Fi 下不要使用，用完改回 `start.bat` / `bin\start-*.bat`（仅 127.0.0.1）。Windows 防火墙首次会弹窗要求放行。
 
 ---
 
@@ -240,12 +258,30 @@ D:\Pdou\stop.bat
 
 ## 8. 交接检查表
 
-- [x] 正式 Web（8188，PID 20804）与实时服务（8081，PID 25560）均在运行，`/api/health` 正常；本轮未改 `collab-server.php`，未重启正式 8081。
-- [x] 隔离测试进程（8198 / 8098）、无头 Chrome（9333）已停止并确认端口关闭；`storage/tmp-e2e`、`storage/tmp-chrome` 已删除、`storage/tmp` 为空，正式库未受污染（5 用户 / 15 图纸 / `auto_filled=1` 为 0）。
-- [x] 全量语法检查通过（26 PHP + 17 JS，新增 `card.js`）。
-- [x] 第六轮验证：隔离实例（8198 / 8098）+ 无头 Chrome CDP：`api-test.mjs` 18/18 通过（填满、`already_full`、擦除后标记保留、ops flag、duplicate/fork 继承、`empty_canvas`、非法色 400、就近扩散）；`ui-test.mjs` 67 PASS / 1 项为断言字符串格式差异（`fmtNum(8400)` 显示 `8,400`，界面正确非缺陷），全部页面 0 JS 报错；覆盖弹窗 272 色、统一色填满 400 格、徽标/按钮禁用/步骤面板/去重 toast、擦除撤销重做标记不消失、HTML 闪卡下载离线打开（内嵌画面 + 印章 + 3D 倾斜 `matrix3d`）、PNG 闪卡 1080×1512、豆仓徽标、详情页印章与导出按钮、双人协作 `reset` 实时同步、100×100 大图填满 8,400 格后撤销分批（6,000 + 2,400）保存成功、手机 390×844 弹窗在屏内。
-- [x] 第五轮验证：隔离实例（8198 / 8098）+ 无头 Chrome CDP：PRO 预览 116×73 → 232×146 / 33,872 颗 / 108 色 / 约 0.4 秒，保存落库与画室打开正常；与源图逐格色差 MAE 9.57 → 5.18、RMSE 17.37 → 10.97；PRO ↔ 清晰来回切换正常；豆仓徽标「可协作 → 正在多人协作 → 正在多人协作冻结中 → 可协作」自动流转；被请出者心跳 403 `kicked`、解封恢复；控制台 0 报错。
-- [x] 第四轮验证：全新隔离库接口回归 76/76 通过；桌面 + 手机截图走查（后台封禁列表 / 发布管理 / 用户封禁、公告条与列表、好友页新版、画室与成员/封禁弹窗、离开弹窗底部按钮可见、强制阅读弹窗、极致清晰警告）控制台 0 报错。
-- [x] 更早回归：安装与后台布局 10/10、接口 16/16、创建页 5/5、双人画室 12/12、社交 9/9。
-- [x] `README.md`、`docs/TECHNICAL.md`、`docs/HANDOVER.md` 已更新；`.workbuddy/memory/` 日志已追加。
+- [ ] 正式服务 8188 / 8081 在 2026-12-20 15:40 处于停止状态（项目主侧关闭）；重新启动请运行 `D:\Pdou\start.bat`，数据与代码完好。
+- [x] 第七、八轮验证全部在隔离实例（8198 / 8098）+ 无头 Chrome（CDP）完成，各 48/48 通过；控制台 0 报错；脚本（`t7.mjs`、`t8.mjs`）、隔离库 `storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/*` 已清理，隔离端口与 Chrome 进程已关闭；正式库与正式服务未受测试污染。
+- [x] 全量语法检查通过（26 PHP + 17 JS）；安卓 App `expo export --platform android`（638 模块）、`expo prebuild --platform android`（Manifest 含 `usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页 `#FFF9EF`）、`expo-doctor` 20/20 通过，验证用 `mobile/android` 与 `mobile/dist` 已删除。
+- [x] GitHub 公开仓库已推送（<https://github.com/dawgnation1986/pindou>，`main`）；`.gitignore` 已排除 `storage/`、`node_modules/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等；提交前用 `git status` / `git ls-files` 复核不包含任何密钥、数据库、用户文件或访问令牌。
+- [x] 历史回归（第六轮及更早）：接口回归 18/18、页面端到端 67 项通过（1 项仅为格式断言差异）、第四轮全新隔离库接口 76/76；PRO 还原度 MAE 9.57 → 5.18；各轮桌面 + 手机截图走查控制台 0 报错（详见 `docs/TECHNICAL.md` 第 16 节）。
+- [ ] 安卓 App 真机安装与 WebView 内「导出 PNG → 分享」「选图上传」「画室触摸绘制」实测（需 Android SDK/模拟器或真机）。
+- [ ] **安全**：曾用于推送的 GitHub PAT 已通过对话明文暴露，请到 GitHub → Settings → Developer settings → Personal access tokens 吊销/重新生成，并检查仓库 Settings → Security 是否有异常登录或部署密钥。
 - [ ] 对外正式部署前：绑域名 / 上 HTTPS 与 `PINDOU_WS_URL`、确认反代保留原始 `Host`（同源校验依赖）、改演示账号密码、配置 `storage` 备份、按第 6 节评估是否接入共享限流存储与验证码。
+
+---
+
+## 9. GitHub 仓库、安卓 App 与局域网访问
+
+### 9.1 仓库
+
+- 地址：<https://github.com/dawgnation1986/pindou>（公开仓库，`main` 分支，`origin` 指向 `https://github.com/dawgnation1986/pindou.git`）。
+- 首次提交 `0cf88c5` 含网站全部源码与文档（257 文件）；后续提交补充 `mobile/` Expo 工程、`bin/start-*-lan.bat` 与第七/八轮文档。
+- `.gitignore` 规则：`/storage/`（数据库、`secret.key`、`installed.lock`、用户原图/封面/头像、会话、日志）、`.cache/`、`.workbuddy/`、`node_modules/`、`/mobile/node_modules/`、`/mobile/.expo/`、`/mobile/dist/`、`/mobile/android/`、`/mobile/ios/`、`*.log`、`.env*`、`*.pem`、`*.key`、系统/编辑器杂项。
+- **凭证**：不要把 PAT 写进仓库、`.git/config` 或任何脚本；推送时用系统凭证管理器，或临时 `git -c http.extraheader=...` 一次性传入（参考前次推送方式）。仓库里没有 `.github` CI，也没有任何密钥。
+
+### 9.2 安卓 App（`mobile/`）
+
+- 详见 `mobile/README.md` 与 `docs/TECHNICAL.md` 第 18 节。要点：Expo SDK 58；`App.js` 单文件 WebView 壳；地址存 AsyncStorage（`pindou.baseUrl`）；导出经注入脚本拦截 blob 下载 → 原生写缓存 `pindou-exports/` → 系统分享；包名 `com.douzhipu.pindou`。
+- 本机运行：`cd mobile && npm run run:android`（首次会 prebuild 生成 `android/`，需要 JDK 17 + Android SDK / 模拟器或真机）。仅验证打包：`npm run export:android`；体检：`npm run doctor`。
+- 云端打包（无需本机 Android SDK）：`npx eas-cli` 登录后 `eas build:configure`，`eas build -p android --profile preview` 出 APK。仓库未提交 `android/` 与 `node_modules/`，克隆后 `npm install` 即可。
+- 手机连接电脑局域网站点：先跑 `bin\start-web-lan.bat`（0.0.0.0:8188）与 `bin\start-collab-lan.bat`（0.0.0.0:8081，`PINDOU_WS_HOST=0.0.0.0`），放行 Windows 防火墙，在 App 里填 `http://<电脑局域网IP>:8188`。实时 WS 地址由 `App::wsUrl()` 按请求 `HTTP_HOST` 推出 `ws://<IP>:8081/ws`；连不上会自动降级为轮询，不影响编辑与聊天。
+- 已知未验证项与限制见第 6 节第 17、18 条。

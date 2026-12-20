@@ -1,0 +1,92 @@
+# 豆纸铺 · 安卓 App（React Native + Expo）
+
+把豆纸铺网站装进安卓手机的一个轻量 WebView 壳：打开 App 填上你的豆纸铺地址（局域网 `http://192.168.x.x:8188` 或已部署的 `https://` 域名），就能在手机上浏览、画室协作、导出图纸。
+
+> 定位与网站一致：**拼豆为主，色号图纸是辅助拼豆的对照工具**。App 只是壳，图纸算法、色号图纸视图、闪卡、协作全部由网站提供，改网站即改 App。
+
+## 目录
+
+```
+mobile/
+├─ App.js            唯一页面：地址设置/持久化、顶栏、WebView、下载桥、错误重试
+├─ index.js          Expo 入口（registerRootComponent）
+├─ app.json          应用名「豆纸铺」、包名 com.douzhipu.pindou、权限与插件配置
+├─ assets/           图标（icon / adaptive icon / splash / favicon，均由网站 favicon 风格重绘）
+├─ package.json      依赖与脚本
+└─ README.md
+```
+
+## 功能
+
+- **服务器地址**：首次启动填写地址，自动补 `http://` 并校验，保存在本机（AsyncStorage）；顶栏「地址」随时更换，失败页可「重试 / 换个地址」。
+- **安全区与状态栏**：`react-native-safe-area-context` 处理刘海/挖孔与手势条，状态栏与顶栏统一奶油纸色 `#FBF2E3`。
+- **安卓返回键**：网页可后退时后退；在地址页时返回画布；否则退出。
+- **外链处理**：站外链接、`mailto:`、`tel:` 交给系统打开；站内路由留在 WebView。
+- **导出与分享（关键桥接）**：豆纸铺的 PNG / `.pindou.json` / 闪卡 HTML 都是 blob 下载，安卓 WebView 原生不支持。`App.js` 注入脚本拦截 `<a download>` 的 `blob:`/`data:` 点击，把文件读成 base64 交给原生写进缓存目录 `pindou-exports/`，再唤起系统分享面板（保存到相册 / 文件 / 发好友）。
+- **图片上传**：创建页选照片、头像/封面、导入 `.pindou.json` 使用网页的 `<input type="file">`，`react-native-webview` 自带文件选择器，直接调系统相册/文件。
+- **明文 HTTP**：通过 `expo-build-properties` 配置 `android.usesCleartextTraffic = true`，局域网 `http://…:8188` 可直接访问（正式公网部署请上 HTTPS）。
+
+## 运行与打包
+
+环境要求：Node.js 18+、JDK 17、Android Studio（含 Android SDK 与模拟器，或 USB 调试真机）。
+
+```bash
+cd mobile
+npm install
+
+# 1) 开发运行（首次自动 prebuild 生成 android/ 并编译安装到模拟器或真机）
+npm run run:android
+
+# 2) 只想先在 Expo Go 里预览界面（需手机安装 Expo Go 且能访问 Metro）
+npm run start
+
+# 3) 只验证 JS 能否打包（不依赖 Android SDK）
+npm run export:android
+
+# 4) 检查依赖与配置
+npm run doctor
+```
+
+### 打正式安装包（APK / AAB）
+
+最省事的方式是 EAS Build（云端构建，无需本机装 Android SDK）：
+
+```bash
+npm install -g eas-cli
+eas login
+eas build:configure          # 生成 eas.json
+eas build -p android --profile preview     # 输出可安装的 APK
+eas build -p android --profile production  # 输出上架用 AAB
+```
+
+或本机离线构建（已装 Android SDK）：
+
+```bash
+npx expo prebuild --platform android
+cd android && ./gradlew assembleRelease
+# 产物：android/app/build/outputs/apk/release/app-release.apk
+```
+
+## 手机上怎么连到电脑上的豆纸铺
+
+1. 电脑上用**局域网模式**启动服务（默认脚本只监听 `127.0.0.1`，手机访问不到）：
+   - `D:\Pdou\bin\start-web-lan.bat`（网站监听 `0.0.0.0:8188`）
+   - `D:\Pdou\bin\start-collab-lan.bat`（实时协作监听 `0.0.0.0:8081`）
+   - 首次运行 Windows 防火墙会弹窗，需允许「专用网络」访问；实时的 WS 地址会自动按手机访问的 Host 推导为 `ws://192.168.x.x:8081/ws`，连不上时仍可降级轮询；
+2. 手机与电脑连同一个 Wi-Fi，在电脑上用 `ipconfig` 找到局域网 IPv4（如 `192.168.1.5`）；
+3. 打开 App 地址填 `http://192.168.1.5:8188`。
+
+> 安全提示：局域网脚本会把网站暴露给同一 Wi-Fi 下的设备，公共 Wi-Fi 下建议改回默认的本机脚本 `bin\start-web.bat` / `bin\start-collab.bat`；公网使用请走 HTTPS 反向代理并设置 `PINDOU_WS_URL=wss://域名/ws`。
+
+## 已验证 / 未验证
+
+- 已通过：`node --check index.js`、`expo export --platform android`（Metro 638 模块打包成功）、`npx expo config --type prebuild` 插件展开无报错、`npx expo prebuild --platform android`（生成的 `AndroidManifest.xml` 含 `android:usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页底色 `#FFF9EF`）、`npx expo-doctor` 20/20 通过。
+- 未验证：本机没有 Android SDK / 模拟器，**真机安装、实际 WebView 内导出与分享、文件选择器尚未在设备上实测**；首次跑 `npm run run:android` 时请重点走一遍「导出 PNG → 分享」「创建页上传照片」「画室触摸绘制 / 缩放」。
+
+## 已知限制
+
+- 依赖网站可达：App 不内置站点，电脑关机或地址变了就打不开（失败页可改地址）。
+- 闪卡 HTML 导出后在 App 内点击会交给系统浏览器/其他应用打开，离线收藏效果与网站一致。
+- 画室在手机上的缩放/平移沿用网站的触屏适配（单指绘制、双指手势），若在真机上发现手势冲突，优先在网站 `editor.js` 调整，App 侧不用改。
+- 未接入推送通知；网站站内铃铛/私聊仍靠轮询。
+- 当前图标与启动图由 GD 脚本生成（`assets/*.png`），改图后重新 `prebuild` / 重新打包即可。

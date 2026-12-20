@@ -687,3 +687,80 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 3. 创建页（5 项）：1080×680 上传推荐 87×55、预览不压扁、高分辨率、8 样式切换画布变化、缩略图非空、生成保存进入画室。
 4. 双人画室（12 项）：头像即时刷新、带密码进入、成员/聊天图片头像、仅主人可见管理按钮、禁言 UI 禁用/解除、步骤面板删除此步/撤到此处/恢复到此处/撤回重做、样式切换双方重绘与封面 URL 变化、离开弹窗、冻结/解冻、关闭房间后访客只读且聊天禁用、请出后只读且重进被拒、无脚本错误。
 5. 社交（9 项）：ID 搜索加好友带留言、接受方角标与旧按钮消失、通过通知、私聊加入气泡与双向实时文本、分享豆仓/图纸卡片及链接、用户主页、图纸详情操作、解除好友、无脚本错误。
+
+---
+
+## 17. 色号图纸视图与 PNG 两种版式（第八轮）
+
+产品定位：**拼豆为主，色号图纸是辅助拼豆的对照图纸**。两者共用同一份 `cells` 数据、同一套 `palette`，只是「画法」不同，视图切换与导出选择都不改变数据模型；豆仓、详情、闪卡、广场封面与协作画室中他人的主视觉保持豆子效果。
+
+### 17.1 `pixel.js`：色号图纸的绘制原语
+
+- `codeInkFor(hex)`：按 WCAG 相对亮度（`relativeLum`）比较深墨 `#3F2A1D` 与奶白 `#FFFBF3` 与底色的对比度，取更高者，保证浅色豆（如 `P13` 奶白、`C29`）用深字、深色豆用浅字。
+- `fitCodeFont(g, code, cell, ratio = 0.86, weight = 700)`：字族 `CODE_FONT = "Bahnschrift", "DIN Alternate", "Arial Narrow", "Helvetica Neue", Arial, sans-serif`；初始字号 `cell * 0.36`，若测量宽度超过 `cell * ratio` 则按比例缩小（保证 3 位色号也能塞进格子），返回最终像素字号。
+- `drawChartCell(g, x, y, cell, col, showCode = true)`：
+  - 整格铺基色 `fillRect(x, y, cell + 0.4, cell + 0.4)`（多出的 0.4px 防止格线间出现纸色细缝）；
+  - 仅当 `cell >= 9`、`showCode` 为真且色号非空时绘制色号：`fitCodeFont(..., 0.86, 700)`，若最终字号 `< 6.1` 则自动省略（小格不糊成一团）；文字居中 `x + cell/2, y + cell/2 + max(0.4, font * 0.04)`；
+  - 返回是否真的画出了色号（供测试与调用方判断「字号自适应隐藏」）。
+- `drawPatternCell(g, ...)`：8 种豆子样式的成品画法不变；其内部的 `drawCode` 也改用 `fitCodeFont(..., 0.82)` + `codeInkFor`，`flat` 样式在 `showCode` 时直接委托 `drawChartCell`，着色器/导出与画室视图的色号外观保持一致。
+- `renderPatternArt(canvas, pattern, options)`：
+  - `chart = options.chart === true || style === 'flat'`；图纸模式底纹 `#FFFDF8`，不画豆子底格（`if (!chart) drawGridLines(false)`）；
+  - 每格 `chart ? drawChartCell(..., showCodes) : drawPatternCell(...)`；
+  - `drawGridLines(over)`：豆子模式下格线铺在豆子**下面**（`rgba(63,42,29,0.09)`）+ 29 格分板虚线 `0.3`；色号图纸模式下格线压在色块**上面**——细线 `rgba(63,42,29,0.13)`、每 5 格计数线 `rgba(63,42,29,0.28)`（跳过 29 倍数处）、29×29 分板虚线 `rgba(63,42,29,0.55)` 线宽 1.6 dash `[5,4]`、外框 `strokeRect(ox+0.8, oy+0.8, gw-1.6, gh-1.6)` `rgba(63,42,29,0.62)`；图纸模式不画空格子占位点。
+- `exportPatternPng(pattern, { palette, scale, showCodes, withFrame, style })`：`style = 'flat'` 走色号图纸，`bead`（或未传且图案无样式时）走豆子效果；默认 `showCodes = true`。导出每格像素 `max(9, min(3800/maxDim, max(9, min(26, floor(1860/maxDim))) * scale))`，例如 48×48 2× → cell = 52、画布 2644×2760。文件名为 `{标题}_{W}x{H}[_{scale}x]_{纯图纸|图纸}.png`。
+
+### 17.2 `editor.js`：画室双视图
+
+- 状态：`VIEW_MODE_KEY = 'pindou_editor_view'`（`localStorage` 存 `'chart' | 'bead'`，默认 `'chart'`）；`CHART_MIN_CELL = 22`、`CHART_MAX_AUTO_ZOOM = 2.5`。视图是**本地显示偏好**，不写库、不同步给房间其他成员。
+- `chartAutoZoom() = clamp(CHART_MIN_CELL / view.fit, 1, CHART_MAX_AUTO_ZOOM)`：`resizeCanvas()` 首次按视图设置 `tool.zoom`——图纸模式尽量让格宽达到 22px 保证色号可读（常见 48×48 桌面约 128%），豆子模式为 100%。
+- `setViewMode(next, { force, keepZoom })`：切换后写 `localStorage`、按需重设缩放、重绘并 `renderViewMode()`；`renderViewMode()` 更新 `[data-view-mode]` 按钮的 `.is-active` / `aria-pressed`，并写 **`wrap.dataset.displayMode = viewMode`**（注意不是 `dataset.viewMode`，否则会覆盖 `[data-canvas-wrap]` 上的按钮选择器属性）。
+- `draw()`：`chartMode = viewMode === 'chart'`：
+  - 底板 `#FFFDF8`（图纸）/ `#F9F2E6`（豆子）；空格子在图纸模式画更小更淡的定位点；
+  - 格子 `chartMode ? drawChartCell(g, x, y, cell, styleOf(idx), true) : drawPatternCell(g, x, y, cell, styleOf(idx), false)`；
+  - 网格：图纸模式画细网格 + 5 格计数线 + 29 格分板虚线 + 外框；豆子模式保持原样；
+  - 悬停高亮在图纸模式下先描一圈 `rgba(255,253,248,0.95)` 再画主题色框，避免被色块吞掉；
+  - `updateHoverInfo()` 无悬停时按模式给出提示（图纸：「色号图纸：每格色块 + 色号 · 滚轮缩放看色号 · 按 V 切换豆子效果」）。
+- 交互：右上角 `.ed-viewmode` 分段按钮 `[data-view-mode="chart"]`「色号图纸」/ `[data-view-mode="bead"]`「豆子效果」；快捷键 `V` 切换；「适应画面」`fitView()` 回到 100%（格宽小于 ~9–15px 时色号按字号规则自动隐藏，放大后重现）。
+- 导出弹窗 `openPngDialog()`：`.export-style-row[data-png-styles]` 两个单选项 `.export-opt[data-png-style="flat"|"bead"]`（默认 `flat`「色号图纸」；`bead`「豆子效果」），`styleKey` 与倍率、色号复选、标题底纹复选互不影响；点 `[data-png-go]` 时 `style = styleKey === 'bead' ? normalizeCellStyle(pattern.cell_style) : 'flat'`，调用 `exportPatternPng(..., { palette, scale, showCodes, withFrame, style })`。
+
+### 17.3 样式（`enhance.css`）
+
+`.ed-viewmode` 绝对定位在 `.ed-canvas-wrap` 右上角 14px，2px 墨色描边、圆角 14px 的奶油分段按钮，`.is-active` 深底奶字；`.export-style-row` 两列 grid，`.export-opt b` 图标与文字对齐；`<=560px` 缩小内边距并改为单列。
+
+### 17.4 验证（脚本 `t8.mjs`，48/48 通过）
+
+隔离数据目录（`storage/tmp-e2e`）+ 8198/8098 + 无头 Chrome 9333，通过 CDP `Network.setCacheDisabled` 避免旧缓存干扰；像素采样取格子中心区域与基色色距 > 70 视为「字迹像素」。覆盖：默认视图与自动缩放 128%、色号深浅自适应与 3 位色号填充度、5 格计数线/29 格虚线/外框、空格底纸与定位点、17px 仍印迷你色号而 14px 隐藏、25.6px 更清晰、`fitView` 100% 重现、按钮与 `V` 键切换、刷新持久化、豆子效果保持穿线孔、图纸视图下点击编辑自动保存并落库（悬停时先把鼠标移出画布再采样，避免高亮框污染像素）、PNG 两种版式与关闭色号（2644×2760、标题/信息行/底部说明）、手机 390×844 按钮不遮挡与色号可读、桌面与手机控制台 0 报错。
+
+---
+
+## 18. 安卓 App（`mobile/`，React Native + Expo）
+
+### 18.1 形态与依赖
+
+`mobile/` 是独立 Expo 工程（SDK 58；React Native 0.88 / React 19），**不参与网站运行**，也不被 PHP 站点引用。核心依赖：`react-native-webview`、`@react-native-async-storage/async-storage`、`expo-file-system`（新版 `File`/`Directory`/`Paths` API）、`expo-sharing`、`expo-splash-screen`、`react-native-safe-area-context`、`expo-build-properties`。应用名「豆纸铺」，`slug: pindou`，Android 包名 `com.douzhipu.pindou`，`scheme: pindou`。
+
+### 18.2 页面结构（`App.js` 单文件）
+
+- **启动**：模块顶层 `SplashScreen.preventAutoHideAsync()`；从 AsyncStorage 读 `pindou.baseUrl`，读取完成（无论成败）后 `hideAsync()`。未设地址时显示「地址设置页」。
+- **地址设置页 `SetupScreen`**：说明豆纸铺是自托管站点；`TextInput` 填地址（`http://192.168.1.5:8188` 或 `https://域名`），`normalizeBaseUrl()` 自动补 `http://`、去尾斜杠、校验 host 与协议；保存到 AsyncStorage 后 `setWebKey(k+1)` 强制重建 WebView 加载；失败页可「换个地址」并保留原地址作初始值。
+- **主界面**：`SafeAreaView`（top/left/right/bottom）+ 46px 顶栏（品牌圆点、标题、当前 host、加载时的小转圈、「刷新」「地址」按钮）+ 全屏 `WebView`。
+- **WebView 参数**：`originWhitelist=['*']`、`javaScriptEnabled`、`domStorageEnabled`、`allowFileAccess`、`allowsBackForwardNavigationGestures`、`allowsInlineMediaPlayback`、`setSupportMultipleWindows={false}`、`mixedContentMode="always"`、`textZoom={100}`（防止系统字体缩放破坏画布布局）。
+- **导航策略 `onShouldStartLoadWithRequest`**：`about:/data:/blob:/javascript:` 放行；同源（`baseUrl` 前缀或 `origin/`）放行；`http(s)/mailto/tel` 外链交给 `Linking.openURL`；其余拦截。
+- **错误与重试**：`onError` / `onHttpError(5xx)` 记录描述并显示奶油色遮罩卡片「连不上豆纸铺」+ 当前地址 + 原因 + 排查提示 + 「重试 / 换个地址」；`onLoadStart` 清错误并显示加载态。
+- **安卓返回键**：`BackHandler`——在地址设置页时返回画布，网页 `canGoBack` 时 `webRef.goBack()`，否则默认退出。
+- **导出桥（关键）**：网页的 PNG / `.pindou.json` / 闪卡 HTML 都经 `downloadBlob()` 生成 `blob:` URL 再点 `<a download>`，安卓 WebView 不支持 blob 下载。`injectedJavaScript` 注入 `DOWNLOAD_BRIDGE` 覆盖 `HTMLAnchorElement.prototype.click`：只拦截带 `download` 属性的 `blob:`/`data:` 链接，`fetch` 取 Blob → `FileReader.readAsDataURL` → 通过 `window.ReactNativeWebView.postMessage({type:'pindou-download', filename, mime, data})` 发回原生；非 blob 链接维持原行为；错误回传 `pindou-download-error` 用 Toast 提示。原生侧 `handleMessage`：在 `Paths.cache/pindou-exports/` 创建目录，`new File(dir, sanitizeFileName(name))`、`file.write(base64, { encoding: 'base64' })`，随后 `Sharing.isAvailableAsync()` → `Sharing.shareAsync(file.uri, { mimeType, dialogTitle, UTI })` 唤起系统分享面板（保存相册 / 文件 / 发好友）；不可用时弹窗告知缓存路径。
+- **文件上传**：创建页照片、头像/封面、导入 `.pindou.json` 仍是网页原生 `<input type="file">`，由 `react-native-webview` 的 `onShowFileChooser` 调起系统选择器（无需额外权限）。
+
+### 18.3 工程配置
+
+- `app.json`：`name: 豆纸铺`、`slug: pindou`、`icon: ./assets/icon.png`、`scheme: pindou`；`android.package = com.douzhipu.pindou`、`versionCode: 1`、`softwareKeyboardLayoutMode: resize`、adaptiveIcon 背景 `#FFF9EF` + foreground/background/monochrome 三图（由网站 `favicon.svg` 风格用 GD 重绘：奶油底六颗彩豆围一颗带孔深色中心豆）；`plugins`：`expo-sharing`、`["expo-build-properties", { android: { usesCleartextTraffic: true } }]`（局域网明文 HTTP 必需）、`["expo-splash-screen", { image: ./assets/splash-icon.png, imageWidth: 176, resizeMode: contain, backgroundColor: #FFF9EF }]`。
+- `package.json`：`pindou-mobile`，脚本 `start` / `android` / `run:android` / `prebuild:android` / `export:android` / `doctor` / `ios` / `web`。
+- 图标与启动图：`mobile/assets/{icon,android-icon-foreground,android-icon-background,android-icon-monochrome,splash-icon,favicon}.png`，均为 D 盘内临时 GD 脚本生成，脚本已删除；改图后重新 prebuild/打包生效。
+- 局域网访问辅助：新增 `bin/start-web-lan.bat`（`PINDOU_HOST=0.0.0.0` + `php -S 0.0.0.0:8188`）与 `bin/start-collab-lan.bat`（`PINDOU_WS_HOST=0.0.0.0`，实时服务监听 0.0.0.0:8081）。Web 端 `App::wsUrl()` 会用请求的 `HTTP_HOST` 推导 WS 地址，所以手机拿到的是 `ws://<电脑局域网IP>:8081/ws`；`Realtime::publish()` 从 PHP 连本机仍走 `127.0.0.1:8081`。默认 `start.bat` / `bin\start-*.bat` 保持仅 127.0.0.1 不变。
+
+### 18.4 已验证 / 未验证
+
+- 通过：`node --check index.js`；`npx expo export --platform android`（Metro 638 modules，产出 Hermes `.hbc`）；`npx expo config --type prebuild --json`（name 豆纸铺 / slug pindou / package com.douzhipu.pindou / adaptiveIcon `#FFF9EF`）；`npx expo prebuild --platform android --no-install` 生成的 `AndroidManifest.xml` 确认 `android:usesCleartextTraffic="true"`、`applicationId/namespace = com.douzhipu.pindou`、`android/app/src/main/res/values/colors.xml` 的 `splashscreen_background=#FFF9EF`（验证后删除了 `android/` 与 `dist/`）；`npx expo-doctor` 20/20 通过；`package-lock.json` 项目名已同步为 `pindou-mobile`。
+- 未验证（本机无 Android SDK/模拟器）：真机/模拟器安装运行、WebView 内导出→系统分享链路、`<input type=file>` 相册选图、触摸绘制与缩放、Splash 与自适应图标真机观感。首次 `npm run run:android` 时需按 `mobile/README.md` 的清单实测一遍。
+- npm 审计提示 Expo 依赖链有 3 个 moderate 级别告警，未处理（不影响构建，待上游更新）。
+
