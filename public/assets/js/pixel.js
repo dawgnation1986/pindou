@@ -230,7 +230,7 @@ export const GUIDE_ALPHA = 0.34;
  * 填完色后该格改用 drawPatternCell 画成实心豆子，色号随之消失。
  * 返回是否画出了色号文字。
  */
-export function drawGuideCell(g, x, y, cell, col, showCode = true, codeText = null) {
+export function drawGuideCell(g, x, y, cell, col, showCode = true, codeText = null, washAlpha = 0) {
   const base = col.base || '#CCCCCC';
   // 半透明色块：透出下面的奶油底板，形成“还没拼、只是图纸”的底稿感
   g.fillStyle = rgbaOf(base, GUIDE_ALPHA);
@@ -255,7 +255,7 @@ export function drawGuideCell(g, x, y, cell, col, showCode = true, codeText = nu
     return false;
   }
   // 半透明块叠在奶油底板上的实际颜色，用来挑对比度更高的墨色
-  const blend = mixHex(base, '#F9F2E6', GUIDE_ALPHA);
+  const blend = mixHex(base, '#F9F2E6', totalWashAlpha(washAlpha));
   g.font = `700 ${font.toFixed(2)}px ${CODE_FONT}`;
   g.fillStyle = codeInkFor(blend);
   g.globalAlpha = 0.96;
@@ -264,6 +264,69 @@ export function drawGuideCell(g, x, y, cell, col, showCode = true, codeText = nu
   g.fillText(code, x + cell / 2, y + cell - Math.max(1.1, cell * 0.075));
   g.restore();
   return true;
+}
+
+/* ---- 高亮框选（当前选中颜色的格子点亮 + 描外框） ---------------------- */
+
+/** 高亮模式下垫在图纸格下面的额外底色透明度（叠上 GUIDE_ALPHA 后底稿明显变浓） */
+export const HIGHLIGHT_WASH_ALPHA = 0.42;
+
+/** 底色实际叠加透明度：wash 在底、图纸色块在上，两层半透明合成 */
+function totalWashAlpha(washAlpha) {
+  const w = Number(washAlpha) > 0 ? Math.min(0.95, Number(washAlpha)) : 0;
+  return 1 - (1 - w) * (1 - GUIDE_ALPHA);
+}
+
+/**
+ * 高亮框选：给选中颜色的未填色格子先铺一层更浓的同色底（在 drawGuideCell 之前调用），
+ * 让淡底稿上的色号、色序数字一眼就能看见。
+ */
+export function drawHighlightWash(g, x, y, cell, col) {
+  const base = col.base || '#CCCCCC';
+  g.save();
+  g.fillStyle = rgbaOf(base, HIGHLIGHT_WASH_ALPHA);
+  g.fillRect(x, y, cell + 0.35, cell + 0.35);
+  g.restore();
+}
+
+/**
+ * 高亮框选：沿高亮格集合的外轮廓画一圈「浅色光晕 + 深墨线」的框，
+ * 相邻的高亮格合并成一块，看起来就是被框选出来的一片。
+ * isHl(ix, iy) 判断某格是否高亮（只应返回 true 给可见区域内实际画了底稿的格子）。
+ */
+export function drawHighlightOutline(g, ox, oy, cell, W, H, ix0, ix1, iy0, iy1, isHl) {
+  if (cell < 5) return;
+  const segs = [];
+  for (let iy = iy0; iy <= iy1; iy++) {
+    for (let ix = ix0; ix <= ix1; ix++) {
+      if (!isHl(ix, iy)) continue;
+      const x0 = ox + ix * cell;
+      const y0 = oy + iy * cell;
+      const x1 = x0 + cell;
+      const y1 = y0 + cell;
+      if (!isHl(ix, iy - 1)) segs.push(x0, y0, x1, y0);
+      if (!isHl(ix, iy + 1)) segs.push(x0, y1, x1, y1);
+      if (!isHl(ix - 1, iy)) segs.push(x0, y0, x0, y1);
+      if (!isHl(ix + 1, iy)) segs.push(x1, y0, x1, y1);
+    }
+  }
+  if (!segs.length) return;
+  g.save();
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  const baseW = Math.max(1.8, Math.min(3.2, cell * 0.1));
+  const haloW = baseW + Math.max(1.8, cell * 0.08);
+  for (let pass = 0; pass < 2; pass++) {
+    g.strokeStyle = pass === 0 ? 'rgba(255, 253, 248, 0.95)' : 'rgba(63, 42, 29, 0.92)';
+    g.lineWidth = pass === 0 ? haloW : baseW;
+    g.beginPath();
+    for (let k = 0; k < segs.length; k += 4) {
+      g.moveTo(segs[k], segs[k + 1]);
+      g.lineTo(segs[k + 2], segs[k + 3]);
+    }
+    g.stroke();
+  }
+  g.restore();
 }
 
 /* ---- 立体拼豆（近景）绘制与离屏缓存 ---------------------------------- */

@@ -20,7 +20,8 @@ import {
 import {
   countsFromCells, statsFromCells, boardsCount, defaultColorIndex,
   exportPatternJson, exportPatternPng, exportCellSize, inkFor, shadeHex, SERIES, BOARD,
-  drawPatternCell, drawGuideCell, CELL_STYLES, normalizeCellStyle, numberLabels, drawBeadNumber,
+  drawPatternCell, drawGuideCell, drawHighlightWash, drawHighlightOutline, HIGHLIGHT_WASH_ALPHA,
+  CELL_STYLES, normalizeCellStyle, numberLabels, drawBeadNumber,
 } from './pixel.js';
 import { Collab } from './collab.js';
 import { copyText, inviteLinkFor, openShareModal, openPublishModal } from './share.js';
@@ -77,7 +78,7 @@ const MIRROR_MODES = ['off', 'h', 'v', 'hv'];
 const MIRROR_LABELS = { off: '对称', h: '左右', v: '上下', hv: '四向' };
 
 function loadViewPrefs() {
-  const prefs = { guide: true, codes: true, grid: true, preview: false, numbers: false, colorNumbers: false, mirror: 'off' };
+  const prefs = { guide: true, codes: true, grid: true, preview: false, numbers: false, colorNumbers: false, highlight: false, mirror: 'off' };
   try {
     const raw = JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}');
     Object.keys(prefs).forEach((k) => {
@@ -651,6 +652,7 @@ export async function renderEditor(root, ctx, rawId, query) {
               <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
               <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
               <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
+              <button type="button" data-view-toggle="highlight" title="高亮框选：把右边当前选中颜色的格子点亮并用边框框成一片，在浅色底稿上也能一眼看清（建议配合「色序」一起用）">${icon('frame')}<span>高亮</span></button>
               <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
             </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
@@ -1256,6 +1258,13 @@ export async function renderEditor(root, ctx, rawId, query) {
     const previewAll = viewPrefs.preview;
     const showGuide = viewPrefs.guide && !previewAll;
     const showCodes = viewPrefs.codes && !previewAll;
+    // 高亮框选：当前选中颜色的未填色图纸格点亮 + 用框圈成一片（淡底稿上也能一眼看清）
+    const hlColor = viewPrefs.highlight && showGuide && Number.isInteger(tool.color) ? tool.color : -1;
+    const hlAt = (ix, iy) => {
+      if (hlColor < 0 || ix < 0 || ix >= W || iy < 0 || iy >= H) return false;
+      const i = iy * W + ix;
+      return !placed[i] && cells[i] === hlColor;
+    };
     // 按色编号：把当前选中颜色的格子按行优先编号 1、2、3…（用数字替换色号）
     let selectedLabels = null;
     if (viewPrefs.colorNumbers) {
@@ -1285,7 +1294,9 @@ export async function renderEditor(root, ctx, rawId, query) {
           drawPatternCell(g, x, y, cell, col, cellStyle, false);
         } else if (showGuide) {
           const seqLabel = selectedLabels && selectedLabels[i] ? String(selectedLabels[i]) : null;
-          drawGuideCell(g, x, y, cell, col, showCodes || !!seqLabel, seqLabel);
+          const hl = hlColor >= 0 && idx === hlColor;
+          if (hl) drawHighlightWash(g, x, y, cell, col);
+          drawGuideCell(g, x, y, cell, col, showCodes || !!seqLabel, seqLabel, hl ? HIGHLIGHT_WASH_ALPHA : 0);
         }
       }
     }
@@ -1332,6 +1343,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     g.strokeStyle = 'rgba(63, 42, 29, 0.5)';
     g.lineWidth = 1.6;
     g.strokeRect(ox, oy, gridW, gridH);
+
+    // 高亮框选：沿选中颜色格子的外轮廓画一圈浅色光晕 + 深墨框
+    if (hlColor >= 0) drawHighlightOutline(g, ox, oy, cell, W, H, ix0, ix1, iy0, iy1, hlAt);
 
     // 标数：给已经显示成豆子的格子叠加同色连块序号（预览成品时整张都标）
     if (viewPrefs.numbers) {
@@ -4305,6 +4319,14 @@ export async function renderEditor(root, ctx, rawId, query) {
       const on = !!viewPrefs.colorNumbers;
       toast(
         on ? '按色编号已开启：点右边色卡上的颜色，图纸上这种颜色的色号会依次变成 1、2、3…' : '按色编号已关闭',
+        on ? 'success' : 'info',
+        2600
+      );
+    }
+    if (key === 'highlight') {
+      const on = !!viewPrefs.highlight;
+      toast(
+        on ? '高亮框选已开启：在右边色卡点一个颜色，图纸上这种颜色的格子会点亮并框出来' : '高亮框选已关闭',
         on ? 'success' : 'info',
         2600
       );
