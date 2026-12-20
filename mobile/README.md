@@ -72,15 +72,16 @@ cd android && ./gradlew assembleRelease
 仓库自带工作流 `.github/workflows/android-apk.yml`：
 
 - **触发**：推送到 `main` 且改动 `mobile/**`（或工作流文件本身）自动运行；也可以在 GitHub 仓库的 **Actions** 页选「Build Android APK」→「Run workflow」手动触发。
-- **流程**：ubuntu-latest → Node 22（npm 缓存）→ JDK 17（temurin）→ `npm ci` → `npx expo prebuild --platform android --no-install` → `./gradlew assembleDebug --no-daemon`。
-- **下载**：打开该次运行详情页，页面底部 **Artifacts** 下载 `pindou-android-debug-apk`（zip 内 `app-debug.apk`，调试签名可直接安装；默认保留 30 天）。
-- **说明**：产出的是 debug APK，适合真机试用；要正式签名/上架请用上方 EAS Build 或配置签名后 `assembleRelease`。
+- **流程**：ubuntu-latest → Node 22（npm 缓存）→ JDK 17（temurin）→ `npm ci` → `npx expo prebuild --platform android --no-install` → `./gradlew assembleRelease --no-daemon` → 校验 APK 内含 `assets/index.android.bundle` → 上传 Artifact。
+- **下载**：打开该次运行详情页，页面底部 **Artifacts** 下载 `pindou-android-release-apk`（zip 内 `app-release.apk`，默认保留 30 天）。
+- **说明**：这里用的是 **release 构建**（不是 debug）：Expo 预生成的 `android/app/build.gradle` 里 `release` 默认用 `debug.keystore` 签名，APK 内已经打包好 Hermes 压缩后的 JS，**装到手机直接可用、不需要电脑开 Metro**；要正式上架/长期使用请换成自己的 keystore（或走上方 EAS Build）。
+- **为什么以前那个 `app-debug.apk` 打开只停在启动图？** `assembleDebug` 是调试包，按 React Native 规则**不内嵌 JS**，运行时要去 `localhost:8081` 找 Metro 开发服务器，手机上连不到就只剩启动图。所以请改用 release 产物（Artifact 名带 `release`）。
 
 ## 真机安装前须知（GitHub Actions 产物）
 
-- Artifact 需登录 GitHub 账号下载；下载 zip 解压得到 `app-debug.apk`，传到手机（或 `adb install app-debug.apk`）即可安装（需允许「安装未知来源应用」）。
-- 调试 APK 的包名仍是 `com.douzhipu.pindou`，与将来正式签名版不能直接覆盖安装（需先卸载）。
-- 首次打开按文中「手机上怎么连到电脑上的豆纸铺」填局域网地址即可。
+- Artifact 需登录 GitHub 账号下载；下载 zip 解压得到 `app-release.apk`，传到手机（或 `adb install app-release.apk`）即可安装（需允许「安装未知来源应用」）。
+- 建议先卸载旧的 debug 版再装 release 版（两者包名同为 `com.douzhipu.pindou`，签名相同都是 debug.keystore，一般可直接覆盖，若提示安装失败就先卸载旧的）。
+- 首次打开会进入地址页：按上方「Cloudflare 免费隧道」填 `https://xxxx.trycloudflare.com`，或按「手机上怎么连到电脑上的豆纸铺」填局域网地址，点「测试并打开」。
 
 ## 手机不在同一 Wi-Fi / 没有局域网 IP 时：Cloudflare 免费隧道
 
