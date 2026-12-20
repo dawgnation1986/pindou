@@ -272,10 +272,14 @@ final class Api
                 }
                 if ($method === 'GET') {
                     $after = Http::int($_GET['after'] ?? 0);
+                    $afterProgress = Http::int($_GET['after_progress'] ?? -1);
                     $token = PatternService::tokenFromRequest($_GET);
                     $roomTicket = PatternService::roomTicketFromRequest($_GET);
-                    Http::json(['ok' => true] + PatternService::getOps($id, $after, $token, $roomTicket));
+                    Http::json(['ok' => true] + PatternService::getOps($id, $after, $token, $roomTicket, $afterProgress));
                 }
+            }
+            if ($action === 'progress' && $method === 'POST') {
+                Http::json(['ok' => true] + PatternService::applyProgress($id, $input));
             }
             if ($action === 'messages' && $method === 'GET') {
                 $after = Http::int($_GET['after'] ?? 0);

@@ -119,6 +119,8 @@ export class Collab {
         this.setStatus('live');
         this.handlers.onPresence?.(msg.users || []);
         this.handlers.onJoined?.();
+        // 断线重连期间可能错过填色进度广播：连上后补拉一次（仅进度有变化时服务端才回传位图）
+        this.syncProgressOnce();
         break;
       case 'presence':
         this.handlers.onPresence?.(msg.users || []);
@@ -129,6 +131,10 @@ export class Collab {
       case 'op':
         this.handlers.onOp?.(msg);
         break;
+      case 'progress':
+        // 云拼豆填色进度（带整幅位图，幂等覆盖本地）
+        this.handlers.onProgress?.(msg);
+        break;
       case 'chat':
         if (msg.message) this.handlers.onMessage?.(msg.message);
         break;
@@ -137,7 +143,7 @@ export class Collab {
         break;
       case 'reset':
         // 整幅刷新（如一键填满）：先替换画面，再把附带的作弊补全标记等元信息交给页面
-        this.handlers.onReset?.(msg.cells || [], msg.revision);
+        this.handlers.onReset?.(msg.cells || [], msg.revision, msg);
         this.handlers.onMeta?.(msg);
         break;
       case 'error':
@@ -214,7 +220,8 @@ export class Collab {
     const roomQuery = this.roomTicket ? `&room_ticket=${encodeURIComponent(this.roomTicket)}` : '';
     try {
       const rev = typeof this.handlers.getRevision === 'function' ? this.handlers.getRevision() : 0;
-      const opsRes = await api(`/patterns/${this.patternId}/ops?after=${encodeURIComponent(rev)}${tokenQuery}${roomQuery}`);
+      const progressRev = typeof this.handlers.getProgressRev === 'function' ? this.handlers.getProgressRev() : 0;
+      const opsRes = await api(`/patterns/${this.patternId}/ops?after=${encodeURIComponent(rev)}&after_progress=${encodeURIComponent(progressRev)}${tokenQuery}${roomQuery}`);
       if (this.closed) return;
       if (opsRes.auto_filled !== undefined) {
         this.handlers.onMeta?.({
@@ -225,10 +232,20 @@ export class Collab {
         });
       }
       if (opsRes.reset) {
-        this.handlers.onReset?.(opsRes.cells || [], opsRes.revision);
+        this.handlers.onReset?.(opsRes.cells || [], opsRes.revision, opsRes);
       } else {
         for (const op of opsRes.ops || []) {
           this.handlers.onOp?.({ type: 'op', patternId: this.patternId, ...op });
+        }
+        if (opsRes.progress !== undefined) {
+          this.handlers.onProgress?.({
+            type: 'progress',
+            patternId: this.patternId,
+            progress: opsRes.progress,
+            progress_rev: opsRes.progress_rev,
+            placed: opsRes.progress_placed,
+            silent: true,
+          });
         }
       }
       const lastMsgId = typeof this.handlers.getLastMessageId === 'function' ? this.handlers.getLastMessageId() : 0;
@@ -246,6 +263,30 @@ export class Collab {
       }
     } finally {
       this.pollingBusy = false;
+    }
+  }
+
+  /** 只补拉填色进度（WS 重连后调用）；进度没变时服务端不会回传位图 */
+  async syncProgressOnce() {
+    if (this.closed) return;
+    const tokenQuery = this.token ? `&token=${encodeURIComponent(this.token)}` : '';
+    const roomQuery = this.roomTicket ? `&room_ticket=${encodeURIComponent(this.roomTicket)}` : '';
+    try {
+      const rev = typeof this.handlers.getRevision === 'function' ? this.handlers.getRevision() : 0;
+      const progressRev = typeof this.handlers.getProgressRev === 'function' ? this.handlers.getProgressRev() : 0;
+      const res = await api(`/patterns/${this.patternId}/ops?after=${encodeURIComponent(rev)}&after_progress=${encodeURIComponent(progressRev)}${tokenQuery}${roomQuery}`);
+      if (!this.closed && res && res.progress !== undefined) {
+        this.handlers.onProgress?.({
+          type: 'progress',
+          patternId: this.patternId,
+          progress: res.progress,
+          progress_rev: res.progress_rev,
+          placed: res.progress_placed,
+          silent: true,
+        });
+      }
+    } catch (err) {
+      /* 忽略：下一次广播或轮询会补齐 */
     }
   }
 

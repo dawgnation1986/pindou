@@ -167,7 +167,7 @@ D:\Pdou
 | --- | --- | --- |
 | `users` | `id, username UNIQUE, display_name, password_hash, avatar_color, avatar_emoji, avatar_image, bio, quota_bytes, role, status, theme_json, created_at, last_login_at` + 本轮新增 `ban_reason, banned_until` | `role`: user / admin；`status`: active / disabled / banned；`banned_until` 0 表示非封禁或永久（`status='banned'` 且 `banned_until=0` 为永久），>0 为到期时间戳，到期后 `Auth::releaseExpiredBans()` 自动恢复 active；`ban_reason` ≤80 字 |
 | `sessions` | `token PK, user_id, created_at, expires_at` | token 为 64 位十六进制随机串，Cookie 名 `pindou_session`，30 天有效 |
-| `patterns` | `id, user_id, title, description, tags, width, height, cells(LONGTEXT JSON 数组，-1 表示空), visibility(private/public), collab_enabled, collab_token, cover_name, revision, likes, views, forks, beads, colors_count, source_upload_id, fork_of, created_at, updated_at, published_at` + 既有新增 `cell_style, room_password_hash, collab_frozen` + 本轮新增 `owner_away, owner_away_at, auto_filled, auto_fill_at` | `collab_token` 是协作邀请令牌；`revision` 是 op 增量版本号；`owner_away=1` 表示主人暂离（不退出界面、人走开了），`owner_away_at` 为暂离时间；`collab_frozen=1` 表示画室被冻结；**`auto_filled=1` 表示使用过「一键填满」，是永久性的作弊补全标记（创建新图纸不设置，复制 / 复刻通过 `inheritCheatFlag()` 继承），`auto_fill_at` 记录首次启用时间（`COALESCE` 保留首次）** |
+| `patterns` | `id, user_id, title, description, tags, width, height, cells(LONGTEXT JSON 数组，-1 表示空), visibility(private/public), collab_enabled, collab_token, cover_name, revision, likes, views, forks, beads, colors_count, source_upload_id, fork_of, created_at, updated_at, published_at` + 既有新增 `cell_style, room_password_hash, collab_frozen` + 此前新增 `owner_away, owner_away_at, auto_filled, auto_fill_at` + 第十轮新增 `progress, progress_rev` | `collab_token` 是协作邀请令牌；`revision` 是 op 增量版本号；`owner_away=1` 表示主人暂离（不退出界面、人走开了），`owner_away_at` 为暂离时间；`collab_frozen=1` 表示画室被冻结；**`auto_filled=1` 表示使用过「一键填满」，是永久性的作弊补全标记（创建新图纸不设置，复制 / 复刻通过 `inheritCheatFlag()` 继承），`auto_fill_at` 记录首次启用时间（`COALESCE` 保留首次）**；**`progress` 是云拼豆填色进度（base64 位图，每格 1 bit：1=已填色/已拼成豆子，0=仍显示半透明图纸引导层；长度 `ceil(W*H/8)` 字节；默认 `''`），`progress_rev` 每次进度写入 +1（与 `revision` 独立，避免填色触发封面重算与设计 ops 轮询）** |
 | `pattern_ops` | `id, pattern_id, revision, op_id, actor_id, actor_name, actor_color, client_id, ops_json, created_at`；`UNIQUE(pattern_id, op_id)` | 每次保存一条，`ops_json` 为 `[[idx, color], ...]`；每个图纸保留最近 `OPS_KEEP=500` 条 |
 | `pattern_likes` | `pattern_id, user_id, created_at` PK(pattern_id,user_id) | 点赞去重 |
 | `collab_messages` | `id, pattern_id, user_id, sender_name, sender_color, body, kind(user/system), client_id, created_at` + 本轮新增 `sender_avatar` | 每个图纸保留最近 `MESSAGES_KEEP=200` 条 |
@@ -185,7 +185,7 @@ D:\Pdou
 
 ### 4.2 迁移与安装锁策略
 
-- **新增列**（`ensureColumn`，仅当列不存在时 `ALTER TABLE ADD COLUMN`）：`users.role/status/avatar_image/theme_json/last_login_at/ban_reason/banned_until`、`patterns.cell_style('bead')/room_password_hash('')/collab_frozen(0)/owner_away(0)/owner_away_at(0)/auto_filled(0)/auto_fill_at(0)`、`collab_messages.sender_avatar('')`、`room_controls.actor_name('')/reason('')`。老数据库升级后零手工操作；`auto_filled/auto_fill_at` 默认 0，旧图纸一律视为未作弊的纯手工图纸。
+- **新增列**（`ensureColumn`，仅当列不存在时 `ALTER TABLE ADD COLUMN`）：`users.role/status/avatar_image/theme_json/last_login_at/ban_reason/banned_until`、`patterns.cell_style('bead')/room_password_hash('')/collab_frozen(0)/owner_away(0)/owner_away_at(0)/auto_filled(0)/auto_fill_at(0)/progress('')/progress_rev(0)`、`collab_messages.sender_avatar('')`、`room_controls.actor_name('')/reason('')`。老数据库升级后零手工操作；`auto_filled/auto_fill_at` 默认 0，旧图纸一律视为未作弊的纯手工图纸；`progress` 默认空串（0 字节位图=全部待填色，旧图纸打开即呈半透明图纸引导层），`progress_rev` 是进度版本号（只在填色进度变化时递增，与设计 `revision` 解耦）。
 - **安装锁**：`storage/installed.lock`（JSON：`installed_at / admin / php`）。
   - 无锁且 `users > 0` → 老站点，自动补写锁（并确保至少一位管理员，把 `demo` 或最早用户提为 admin）；
   - 无锁且 `users = 0` → 全新站点，**不**灌演示数据，`Db::migrate()` 提前返回，等待安装向导；
@@ -807,5 +807,68 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - **静态渲染走查**（临时页 + 无头 Chrome 截图，已删）：`cell 96` 近景（白/纯黑/灰/橙/蓝/粉各色高光、孔洞、阴影正常）、48×48 `size 760`（cell≈15 精灵缓存，整体色调未被压暗）、`cell 11 / 8 / 6` 中景与极小格、`chart cell 40` 色号图纸（色号、网格、计数线正常）、`style='flat', chart=false` 走像素方格。
 - **导出函数回归**（无头浏览器执行 5 组，0 异常）：`导出检查_48x48_豆子效果.png`、`导出检查_48x48_图纸.png`（带色号）、`导出检查_48x48_图纸.png`（关色号）、`导出检查_48x48_2x_纯豆子效果.png`、`导出检查_48x48_豆子效果.png`（`flat` 样式）。
 - 收尾：`node --check` 17 个 JS 全通过；测试副本、临时页、无头 Chrome（9334）、静态预览服务（8197）与隔离 Web（8198）均已清理/关闭；正式服务 8188/8081 保持运行（测试期间曾误停一次，已立即用 `bin\start-web.bat` 与 `bin\start-collab.bat` 恢复并确认 `/api/health` 返回 `ok:true`）。
+
+---
+
+## 20. 第十轮：云拼豆填色（半透明图纸 + 底部色号 → 填完变豆子 + 显示开关 + 搜索）
+
+> 用户方向（原话）：「现在是一张图纸，图纸的底部需要有色号，并且图纸是那种半透明样式的。然后我填完色之后该区域就不再会显示色号了。……并且颜色色号的那个面板可以进行搜索。还有有些功能你做成可切换的才好」。
+> 即把画室做成「数字油画 / 填色本」式的云拼豆体验：**整张图一开始是一张半透明图纸**（每格底部压着色号），用户挑对应色号往上一涂，**那一格就变成拼好的立体豆子、色号消失**；色号/图纸/网格等显示层做成**可切换开关**；色板与用色清单都能搜索。
+
+### 20.1 数据模型与取舍
+
+- **设计色与填色进度分离**：`patterns.cells` 仍是完整设计（图纸目标色）；新增 **`patterns.progress`**（base64 位图，每格 1 bit：`1`=已填色/已拼成豆子，`0`=未填、显示图纸引导层）与 **`progress_rev`**（进度版本号）。这样封面、豆仓、广场、详情、闪卡、导出 PNG 全部沿用 `cells`，不受进度影响；导出永远是完整图纸/成品。
+- **默认全为待填色**：`progress` 默认 `''`（等同全 0），所以所有老图纸打开画室即呈「整张半透明图纸 + 底部色号」的填色底稿状态，符合「现在是一张图纸」的预期；`progress_rev` 与 `revision` 分离，填色不会触发 `CoverService::generate()` 和设计 ops 的 500 条滚动清理。
+- **填色即落笔**：画笔落到哪一格就把该格标为已填（同时颜色记为当前选中色，可顺手改色）；**橡皮 / 右键**采用两段语义——对已填格先「取下豆子」回到半透明图纸（保留图纸色），对还未填的图纸格再擦一次才把图纸色擦掉（`cells=-1`）；**油漆桶**同色点击把相连未填区域一次填满，异色则整片换色并全部标为已填（与旧「给相连同色区域换色」兼容）；**吸管**可从未填图纸格取色。画笔/油漆桶/橡皮都支持拖动连续操作。
+- **一键填满**：补出来的空格子服务端直接置进度位为 1（补完即已拼），旧图纸补进来的格子不再显示色号。
+
+### 20.2 后端实现
+
+- `src/Db.php`：`patterns` 增量列 `progress TEXT NOT NULL DEFAULT ''`、`progress_rev INTEGER NOT NULL DEFAULT 0`。
+- `src/PatternService.php`：
+  - 位图辅助：`progressBytes($b64,$total)`（base64 解码并补/截到 `ceil(total/8)` 字节）、`setProgressBit(&$bytes,$i,$on)`（`$bytes[$i>>3]` 的 `1<<($i&7)` 位）、`countProgressBits($bytes,$total)`（末字节按 `total & 7` 掩码 + `v &= v-1` 计数）。
+  - **`applyProgress($patternId,$input)`**：权限/封禁/冻结校验与 `applyOps` 一致（`access()['can_edit']`、`RoomService::isBanned`、`collab_frozen`），`RateLimiter::hit('ops:'.ip,600,60)`；读取 `set[]` / `clear[]` 索引（各 ≤ 6000，越界忽略，同一索引出现两次以 `clear` 后写为准），`BEGIN IMMEDIATE` 事务中在最新位图上置位/清位 → `UPDATE patterns SET progress=?, progress_rev=progress_rev+1, updated_at=?`；提交后 `Realtime::publish('pattern:'.$id, ['type'=>'progress','progress'=>完整 base64,'progress_rev','placed'=>已填数,'set','clear','clientId','actor'=>...])`；返回 `{progress, progress_rev, placed, set, clear, updated_at}`。**写入是幂等 set/clear 位操作**，多人同时填色由 SQLite 事务串行化，不依赖 op_id 去重。
+  - `detail()` 输出 `progress`、`progress_rev`；`getOps($id,$after,$token,$roomTicket,$afterProgress=-1)` 增加 `after_progress` 参数：返回 `progress_rev`，且仅当 `after<=0` 或 `after_progress !== progress_rev` 时才回传整幅 `progress`（轮询开销仅在一次位图变化时约 2–6KB）；`reset` 分支同样带进度。
+  - `autoFill()`：事务里对 `$ops`（本次补出来的空格索引）逐位置进度位为 1，`progress_rev+1`；`reset` 广播与返回值都带 `progress`、`progress_rev`、`progress_placed`。
+- `src/Api.php`：`GET /api/patterns/{id}/ops` 读取 `after_progress` 传入 `getOps`；新增 `POST /api/patterns/{id}/progress`（`applyProgress`），权限/限流/错误语义与 `ops` 一致（访客凭邀请令牌可用）。
+- `public/assets/js/collab.js`：`handleMessage` 新增 `case 'progress'` → `handlers.onProgress(msg)`；`case 'reset'` 把整条消息作为第三参数传给 `onReset(cells, revision, msg)`；轮询 `pollOnce()` 的 `/ops` 带 `after_progress=${getProgressRev()}`，响应带 `progress` 时触发 `onProgress({...,silent:true})`；WS `joined` 后调用 `syncProgressOnce()` 补拉断线期间遗漏的进度；`getProgressRev` 由编辑器提供。
+
+### 20.3 渲染：半透明图纸引导格（`public/assets/js/pixel.js`）
+
+- `GUIDE_ALPHA = 0.34`、内部 `mixHex(a,b,t)`；新增导出 **`drawGuideCell(g,x,y,cell,col,showCode)`**：
+  - 半透明色块：`rgbaOf(base, 0.34)` 铺整格（透出下面 `#F9F2E6` 底板，形成数字油画底稿感）；`cell >= 7` 时加一圈 `rgbaOf(base, 0.55)` 极淡内描边（线宽 `0.6–1.2px`）。
+  - **色号在格子底部**：`cell >= 9` 且 `showCode` 时，先 `fitCodeFont(g, code, cell, 0.84)` 求按宽度可容纳的字号，再限制到 `cell * 0.3` 高度以内；字号 `< 5.9` 自动省略（约格宽不足 20px）；墨色用 `codeInkFor(mixHex(base,'#F9F2E6',0.34))`（按半透明叠色后的实际底色挑深墨/奶白），`globalAlpha 0.96`，`textBaseline='alphabetic'`，基线 `y + cell - max(1.1, cell*0.075)`（贴格子下沿）。
+- `editor.js draw()` 每格分支：`preview || placed[i]` → `drawPatternCell(..., cellStyle, false)`（实心豆子，不印色号）；否则 `showGuide` → `drawGuideCell(..., showCodes)`；否则留空（仅底点）。网格细线（`viewPrefs.grid && cell >= 7`，alpha 0.075）与 29 格分板虚线（`grid && cell >= 4`）可开关，外框保留；豆子绘制仍为第九轮三档 + `richBeadSprite` 精灵缓存。
+
+### 20.4 画室交互、撤销与保存（`public/assets/js/editor.js`）
+
+- 状态：`placed = decodeProgressBits(p.progress, total)`（`Uint8Array`）、`progressRev`、`pendingMarks: Map<index,0|1>`（未提交进度）、`placedCount`、`placedByColor`；`placed` 只在 `cells[i] >= 0` 时计入进度（图纸色被擦掉的格子不算）。
+- 步骤记录扩展为 `{ ops: [[i,beforeColor,afterColor]], marks: [[i,beforePlaced,afterPlaced]] }`：`endStroke`/`doFill` 同时产出两数组；`summarizeOps` 追加「填上 N 格 / 取下 N 颗」；`revertRecord` / `reapplyRecord` 同时回滚/重放颜色与进度位；`renderSteps` 按格去重计数；撤销/重做/删除此步/撤到此处/恢复到此处都沿用同一记录；`afterLocalChange`、离开守卫、冻结恢复、`leaveGuard`、`settlePendingBeforeFill` 都以 `pending.size || pendingMarks.size` 判断未保存。
+- 保存 `flush()`：先照旧分批（6000）`POST /ops`；再把 `pendingMarks` 分批（6000）转成 `{set:[...], clear:[...]}` `POST /progress`，成功后移除已确认项并 `progressRev = max(progressRev, res.progress_rev)`、`applyProgressBits(res.progress)`（重解码服务端位图后把仍未提交的本地 marks 盖回去）；任一批失败沿用原有 401/403/frozen/room_locked 处理与退避重试；页面隐藏 / 卸载用 `flushBeacon()` 同时 keepalive 提交 ops 与 progress。
+- 接收：`onProgress(msg)` → `applyProgressMessage`（更新 `progressRev`、`applyProgressBits`、`recountPlaced`，非本人且非 silent 时弹 `showActivity('某某 填上了 N 格豆子 / 取下了 N 颗豆子')`）；`onReset(list, revision, meta)` → `applyReset` 在覆盖 `cells` 后若带 `meta.progress` 同步进度；自身回包同样走 `applyProgressBits`，幂等。
+- 统计与 UI：`refreshStats()` 增加 `recountPlaced()`、`updateProgressUI()`（顶栏胶囊 `已填 X / 总数` + 底部淡色进度条，满格加 `.is-done`）并调用 `updateHoverInfo()`；`renderUsage()` 每色显示「还差几颗」（填完显示 ✓ 并 `.is-done` 变淡），汇总行 `已填 X / Y 格 · N 色`；`renderCurrentColor()` 显示 `待填 K / 共 M` 或 `已填完 M`；悬停文案追加 `待填色 / 已拼好 / 成品预览`； `applyAutoFillResult` 接收 `res.progress` 直接更新 `placed` 并清空 `pendingMarks`。
+- 显示开关：`viewPrefs = {guide:true, codes:true, grid:true, preview:false}`，存 `localStorage['pindou_editor_view_v2']`；画布左上 `.ed-view-toggles` 四个按钮 `[data-view-toggle=guide|codes|grid|preview]`（`aria-pressed` + `.is-on`，`toggleView` 即时重绘并刷新悬停条）；`preview` 打开时忽略进度与引导层，整张按豆子样式渲染（只预览，不影响进度与保存）。
+- 搜索：`matchColorQuery(c, q)` 把 `code + series_name + series + hex` 拼成大写串，按空白拆词全包含匹配；色板输入实时过滤并在 `.ed-palette-meta` 显示「找到 N 个色号 / 当前色系 N 个 / 共 272 个」；清空按钮 `[data-palette-clear]` / `[data-usage-clear]`；色板与用色搜索框都支持 `Enter` 选中首个结果、`Esc` 清空；`renderUsage()` 用同一匹配函数过滤，并同步 `usageQuery`。
+
+### 20.5 样式（`public/assets/css/enhance.css` 末尾「第十轮」段）
+
+`.ed-progress`（顶栏进度胶囊，内嵌绝对定位 `i` 进度条 + `is-done` 绿色描边）、`.ed-view-toggles`（纸面半透明圆角开关组，`button.is-on` 墨色底奶白字，`<=720px` 缩小内边距与字号）、`.ed-search-clear`（圆形清空按钮，`[hidden]{display:none}`）、`.ed-palette-meta`、`.usage-row.is-done`（变淡、`.usage-count` 绿色打勾、进度条降透明）。原有 `.ed-palette-search` 由 `<label>` 改为 `<div role="search">`（样式类不变，内部多一个清空按钮）。
+
+### 20.6 验证
+
+- 隔离环境：正式库与 `users/` 只读拷贝到 `storage/tmp-e2e`，Web 8198 + WS 8098 + 无头 Chrome CDP 9334（`Emulation` 1440×960），测试后全部清理；正式库只新增两列（19 张图纸，`31/32` 进度为空）。
+- **主脚本 32/32**：4 开关与默认值、初始「已填 3 / 2,304」（预置位 0/1/2）、100%、悬停「待填色/已拼好」、引导模式采样 1,031 色；色板搜「云朵白」→ 23 个色号、搜 `G16` → 唯一 + 回车选中（当前色更新）、清空恢复 272；用色汇总「已填 3 / 2,304 格 · 15 色」、搜「云朵白」→ H13/H6/H12、清空恢复 15/15；点击未填格（5,0）→ 进度 4、已拼好、已保存、服务端位图位=1、`progress_rev` 增长；撤销→3 且待填色；重做→4；右键取下→3、位图位清零、颜色保留 195；开关写入 `pindou_editor_view_v2` 且预览采样 8,626 色；恢复三开；放大 330% 后采样 1,808 色；远端 API 标记第 20 格 → WS 广播后「已填 4」；刷新后进度与偏好保持；页面 0 报错。
+- **交互脚本**（12×12 双色测试图）：拖动 3 格→进度 3、位图 `1110`；同色油漆桶左半边→一次填好 69 格（3→72）；撤销→3；异色油漆桶右半边→72 格换色 + 已填（3+72=75，唯一失败断言为测试预期误写 72）；0 报错。
+- **接口补充**：访客凭邀请令牌（无 Cookie）`POST /progress` → `placed 23 / rev 14` 成功；`GET /ops?after=1&after_progress=0` 回传位图（`len 384`，`placed 3`），`after_progress=1` 时 `hasProgress:false`；8×8 小图（20 彩格 + 44 空格）`auto-fill nearest` → `filled 44`、位图 44 位、`progress_rev 1`、`beads 64`。
+- **截图走查**：100% 整张为半透明图纸（淡色块、网格、进度胶囊）；330% 每格底部色号（M13/G16/H6/F11…）+ 实心立体豆同屏对比清晰；预览成品整张豆子；活动条弹出「豆豆酱 填上了 18 格豆子」。
+
+### 20.7 边界与注意
+
+- **进度位与图纸色解耦**：若远端把人已填的格子擦成空格（`cells=-1`），进度位不会自动清（该格不绘制、也不计入进度）；之后该格被重新上色时会直接显示为已填。属可接受的边界，若需严格清理可在远端 `op c=-1` 时顺带提交 `clear` 位。
+- **一键填满的撤销**：补全时写入的进度位不进入该步的 `marks`，撤销后格子回到空格（不绘制、不计入），重做后仍按已填显示。
+- **色号显示阈值**：格子小于约 20px（`cell*0.3 < 5.9`）时不画色号，只看半透明色块；放大或「适应画面」后自动出现，与「图纸底部色号」的定位一致。
+- **位图体积**：116×116 → 1,682 字节（base64 ≈ 2.3KB），232×146 → 4,234 字节（≈ 5.7KB），随 `detail`/广播/进度变化的轮询各传一次，本地无压力。
+- **预览成品** 只改画布渲染，不写入任何数据；开关是每台设备各自的本机偏好，不随房间同步。
+- `renderUsage()` 的 `.usage-rank` 不再使用（保留 CSS 无害）；`.ed-search-clear[hidden]` 必须显式 `display:none`，否则会覆盖原生 `hidden`。
 
 

@@ -2,10 +2,12 @@
  * 画室编辑器：拼豆画布绘制、色板、保存进度、多人实时协作与聊天。
  *
  * 数据流：
- * - 本地 cells 数组是画面状态；每次涂抹记成 [索引, 颜色] 的增量操作
- * - 操作先进入 pending 队列，防抖后 POST /patterns/{id}/ops 落库
+ * - 本地 cells 数组是完整设计（图纸）颜色；每次涂改记成 [索引, 颜色] 的增量操作
+ * - 云拼豆填色进度放在 placed 位图里：未填色的格子显示半透明图纸 + 底部色号，
+ *   填完色的格子显示成拼好的豆子；进度以 set/clear 增量 POST /patterns/{id}/progress 保存
+ * - 操作先进入 pending / pendingMarks 队列，防抖后落库
  * - 落库成功后由实时服务广播（或对方轮询拉到）给其他成员
- * - 所有修改都以服务端 SQLite 为权威，操作是“绝对值赋值”，重复应用结果一致
+ * - 所有修改都以服务端 SQLite 为权威，操作是“绝对值赋值 / 位操作”，重复应用结果一致
  */
 import { api } from './api.js';
 import { state } from './state.js';
@@ -16,7 +18,7 @@ import {
 import {
   countsFromCells, statsFromCells, boardsCount, defaultColorIndex,
   exportPatternJson, exportPatternPng, exportCellSize, inkFor, shadeHex, SERIES, BOARD,
-  drawPatternCell, CELL_STYLES, normalizeCellStyle,
+  drawPatternCell, drawGuideCell, CELL_STYLES, normalizeCellStyle,
 } from './pixel.js';
 import { Collab } from './collab.js';
 import { copyText, inviteLinkFor, openShareModal, openPublishModal } from './share.js';
@@ -24,6 +26,50 @@ import { openFlashcardExport } from './card.js';
 
 const PI2 = Math.PI * 2;
 const MAX_UNDO = 60;
+const VIEW_PREFS_KEY = 'pindou_editor_view_v2';
+
+/* ------------------------------------------------------------------ */
+/* 云拼豆填色进度（base64 位图，每格 1 bit）与画布显示开关               */
+/* ------------------------------------------------------------------ */
+
+/** 把服务端的 base64 进度位图解码成 0/1 数组（1 = 已填色/已拼成豆子） */
+function decodeProgressBits(b64, total) {
+  const bits = new Uint8Array(total);
+  if (!b64) return bits;
+  let raw;
+  try {
+    raw = atob(String(b64));
+  } catch (err) {
+    return bits;
+  }
+  const n = Math.min(total, raw.length * 8);
+  for (let i = 0; i < n; i++) {
+    if ((raw.charCodeAt(i >> 3) >> (i & 7)) & 1) bits[i] = 1;
+  }
+  return bits;
+}
+
+/** 画布显示开关：图纸引导层（半透明色块+色号）、色号、网格、成品预览；存在本机 */
+function loadViewPrefs() {
+  const prefs = { guide: true, codes: true, grid: true, preview: false };
+  try {
+    const raw = JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}');
+    Object.keys(prefs).forEach((k) => {
+      if (typeof raw[k] === 'boolean') prefs[k] = raw[k];
+    });
+  } catch (err) {
+    /* 忽略隐私模式 */
+  }
+  return prefs;
+}
+
+function saveViewPrefs(prefs) {
+  try {
+    localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(prefs));
+  } catch (err) {
+    /* 忽略隐私模式 */
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* 小工具                                                               */
@@ -258,6 +304,12 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
   }
 
+  // 云拼豆填色进度：0 = 还没填（显示半透明图纸 + 底部色号），1 = 已填色（画成拼好的豆子）
+  let placed = decodeProgressBits(String(p.progress || ''), total);
+  let progressRev = Number(p.progress_rev) || 0;
+  let placedCount = 0;
+  const viewPrefs = loadViewPrefs();
+
   let rev = Number(p.revision) || 1;
   let editable = true;
   let disposed = false;
@@ -285,6 +337,8 @@ export async function renderEditor(root, ctx, rawId, query) {
   let dpr = Math.min(2, window.devicePixelRatio || 1);
 
   const pending = new Map();
+  /** 还没提交的填色进度：格索引 -> 0/1 */
+  const pendingMarks = new Map();
   const appliedOpIds = new Set();
   const undoStack = [];
   const redoStack = [];
@@ -364,6 +418,7 @@ export async function renderEditor(root, ctx, rawId, query) {
             </div>
             <div class="ed-subline">
               <span class="ed-size">${W}×${H} 格</span>
+              <span class="ed-progress" data-progress-chip title="这张图纸的填色进度"><i data-progress-bar></i><span data-progress-text>已填 0 / 0</span></span>
               <span class="ed-visibility" data-visibility></span>
               <button class="ed-cheat-chip" type="button" data-cheat-chip hidden>${icon('alert')} <span>作弊补全 · 成就已锁定</span></button>
               <button class="save-state" type="button" data-save-state title="进度会自动保存"></button>
@@ -407,9 +462,15 @@ export async function renderEditor(root, ctx, rawId, query) {
         <main class="ed-stage">
           <div class="ed-canvas-wrap" data-canvas-wrap data-tool="pencil">
             <canvas data-bead-canvas aria-label="拼豆画布：${esc(pattern.title)}"></canvas>
+            <div class="ed-view-toggles" role="group" aria-label="画布显示开关">
+              <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
+              <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
+              <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
+              <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
+            </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
             <div class="ed-activity" data-activity hidden></div>
-            <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除</div>
+            <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动填色 · 放大后图纸格底部显示色号 · 滚轮缩放 · 右键取下</div>
             <div class="ed-zoom">
               <button type="button" data-zoom-out title="缩小 (-)" aria-label="缩小">${icon('zoomOut')}</button>
               <button type="button" class="ed-zoom-val" data-zoom-reset title="回到 100%"><span data-zoom-label>100%</span></button>
@@ -435,12 +496,14 @@ export async function renderEditor(root, ctx, rawId, query) {
           </div>
           <section class="ed-side-panel" data-panel="palette">
             <div class="ed-current-color" data-current-color></div>
-            <label class="ed-palette-search">${icon('search')}<input type="search" data-palette-search placeholder="搜色号，比如 B14" maxlength="12" aria-label="搜索色号" autocomplete="off"></label>
+            <div class="ed-palette-search" role="search">${icon('search')}<input type="search" data-palette-search placeholder="搜色号 / 色名 / 色系，如 H2、云朵白" maxlength="16" aria-label="搜索色号或颜色名" autocomplete="off"><button type="button" class="ed-search-clear" data-palette-clear hidden aria-label="清空搜索">${icon('x')}</button></div>
+            <div class="ed-palette-meta" data-palette-meta></div>
             <div class="ed-series-tabs" data-series-tabs></div>
             <div class="ed-swatches" data-swatches></div>
           </section>
           <section class="ed-side-panel" data-panel="usage" hidden>
             <div class="ed-usage-head"><b>用色清单</b><small data-usage-summary></small></div>
+            <div class="ed-palette-search ed-usage-search" role="search">${icon('search')}<input type="search" data-usage-search placeholder="搜用色：色号 / 色名 / 色系" maxlength="16" aria-label="搜索用色" autocomplete="off"><button type="button" class="ed-search-clear" data-usage-clear hidden aria-label="清空搜索">${icon('x')}</button></div>
             <div class="ed-usage-list" data-usage-list></div>
           </section>
           <section class="ed-side-panel ed-steps-panel" data-panel="steps" hidden>
@@ -489,6 +552,13 @@ export async function renderEditor(root, ctx, rawId, query) {
   const swatchesHost = $('[data-swatches]', $root);
   const seriesHost = $('[data-series-tabs]', $root);
   const paletteSearch = $('[data-palette-search]', $root);
+  const paletteMeta = $('[data-palette-meta]', $root);
+  const paletteClear = $('[data-palette-clear]', $root);
+  const usageSearch = $('[data-usage-search]', $root);
+  const usageClear = $('[data-usage-clear]', $root);
+  const progressChip = $('[data-progress-chip]', $root);
+  const progressBar = $('[data-progress-bar]', $root);
+  const progressText = $('[data-progress-text]', $root);
   const usageHost = $('[data-usage-list]', $root);
   const usageSummary = $('[data-usage-summary]', $root);
   const chatList = $('[data-chat-list]', $root);
@@ -517,7 +587,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   const onBeforeUnload = (e) => {
     if (!isOwner || leaving || destroyed || !pattern.collab_enabled) return;
     const others = members.some((m) => m.clientId !== identity.clientId);
-    if (pending.size || others) {
+    if (pending.size || pendingMarks.size || others) {
       try {
         flushBeacon();
       } catch (err) {
@@ -539,8 +609,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       /* 忽略 */
     }
     const others = members.filter((m) => m.clientId !== identity.clientId).length;
-    if (!others && !pending.size) return true;
-    if (!pattern.collab_enabled && !pending.size && !others) return true;
+    if (!others && !pending.size && !pendingMarks.size) return true;
+    if (!pattern.collab_enabled && !pending.size && !pendingMarks.size && !others) return true;
     // 离开前先把主人自己的改动送出去
     if (saveTimer) {
       clearTimeout(saveTimer);
@@ -710,7 +780,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     updateUndoUI();
     updateStepsUI();
     if (saveState === 'readonly') {
-      saveState = pending.size ? 'dirty' : 'saved';
+      saveState = pending.size || pendingMarks.size ? 'dirty' : 'saved';
       updateSaveState();
     }
     requestDraw();
@@ -843,7 +913,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     } else if (readonlyCode === 'frozen') {
       restoreEditable();
       if (announce) toast('主人回来啦，画室已解冻，可以继续一起拼了', 'success', 3200);
-      if (pending.size) scheduleFlush(220);
+      if (pending.size || pendingMarks.size) scheduleFlush(220);
     }
   }
 
@@ -993,20 +1063,30 @@ export async function renderEditor(root, ctx, rawId, query) {
       }
     }
 
-    // 格子：始终按当前豆子样式画成一颗颗豆子（云拼豆主视觉，不在画布上印色号）
+    // 格子：未填色的格子画成半透明图纸（底部带色号）；填完色的格子画成拼好的豆子，色号随之消失
     const cellStyle = normalizeCellStyle(pattern.cell_style);
+    const previewAll = viewPrefs.preview;
+    const showGuide = viewPrefs.guide && !previewAll;
+    const showCodes = viewPrefs.codes && !previewAll;
     for (let iy = iy0; iy <= iy1; iy++) {
       const rowBase = iy * W;
       const y = oy + iy * cell;
       for (let ix = ix0; ix <= ix1; ix++) {
-        const idx = cells[rowBase + ix];
+        const i = rowBase + ix;
+        const idx = cells[i];
         if (idx === undefined || idx < 0) continue;
-        drawPatternCell(g, ox + ix * cell, y, cell, styleOf(idx), cellStyle, false);
+        const x = ox + ix * cell;
+        const col = styleOf(idx);
+        if (previewAll || placed[i]) {
+          drawPatternCell(g, x, y, cell, col, cellStyle, false);
+        } else if (showGuide) {
+          drawGuideCell(g, x, y, cell, col, showCodes);
+        }
       }
     }
 
-    // 网格线：细格线铺在豆子下面，另有每 29 格小板分界虚线与底板外框
-    if (cell >= 7) {
+    // 网格线：细格线可与开关一起隐藏，外侧另有每 29 格小板分界虚线与底板外框
+    if (viewPrefs.grid && cell >= 7) {
       g.strokeStyle = 'rgba(63, 42, 29, 0.075)';
       g.lineWidth = 1;
       g.beginPath();
@@ -1024,7 +1104,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
 
     // 每 29 格的小板分界虚线
-    if (cell >= 4) {
+    if (viewPrefs.grid && cell >= 4) {
       g.strokeStyle = 'rgba(63, 42, 29, 0.34)';
       g.lineWidth = 1.4;
       g.setLineDash([5, 4]);
@@ -1448,29 +1528,50 @@ export async function renderEditor(root, ctx, rawId, query) {
     return out;
   }
 
+  /** 色板搜索：色号、色名、色系字母/名称、HEX 都能搜；空格分隔多个关键词时需同时命中 */
+  function matchColorQuery(c, rawQuery) {
+    const q = String(rawQuery || '').trim().toUpperCase();
+    if (!q) return true;
+    const hay = `${c.code || ''} ${c.series_name || ''} ${c.series || ''} ${c.hex || ''}`.toUpperCase();
+    return q.split(/\s+/).every((t) => hay.includes(t));
+  }
+
+  function updatePaletteChrome(count) {
+    if (paletteClear) paletteClear.hidden = !paletteQuery;
+    if (!paletteMeta) return;
+    if (paletteQuery.trim()) {
+      paletteMeta.innerHTML = `找到 <b>${fmtNum(count)}</b> 个色号 · 可搜色号 / 色名 / 色系 / HEX`;
+    } else if (seriesFilter !== 'all') {
+      paletteMeta.textContent = `当前色系 ${fmtNum(count)} 个色号 · 共 ${palette.length} 个`;
+    } else {
+      paletteMeta.textContent = `共 ${palette.length} 个色号 · 可直接搜色号或色名`;
+    }
+  }
+
   function renderSeriesTabs() {
     if (!seriesHost) return;
     const list = ['all', ...seriesList()];
     seriesHost.innerHTML = list
-      .map((s) => `<button type="button" class="series-tab ${seriesFilter === s && !paletteQuery ? 'is-active' : ''}" data-series="${s}">${s === 'all' ? '全部' : `${s} · ${esc(SERIES[s] || '')}`}</button>`)
+      .map((s) => `<button type="button" class="series-tab ${seriesFilter === s && !paletteQuery.trim() ? 'is-active' : ''}" data-series="${s}">${s === 'all' ? '全部' : `${s} · ${esc(SERIES[s] || '')}`}</button>`)
       .join('');
   }
 
   function renderSwatches() {
     if (!swatchesHost) return;
-    const q = paletteQuery.trim().toUpperCase();
+    const searching = !!paletteQuery.trim();
     const list = [];
     for (let i = 0; i < palette.length; i++) {
       const c = palette[i];
-      if (q) {
-        if (!c.code.toUpperCase().includes(q) && !String(c.series_name).includes(paletteQuery.trim())) continue;
+      if (searching) {
+        if (!matchColorQuery(c, paletteQuery)) continue;
       } else if (seriesFilter !== 'all' && c.series !== seriesFilter) {
         continue;
       }
       list.push({ ...c, index: i });
     }
+    updatePaletteChrome(list.length);
     if (!list.length) {
-      swatchesHost.innerHTML = `<p class="swatch-empty">没有找到这个色号，换个关键词试试</p>`;
+      swatchesHost.innerHTML = `<p class="swatch-empty">没有找到匹配的色号，换个关键词试试（比如 H2、云朵白、糖果色）</p>`;
       return;
     }
     swatchesHost.innerHTML = list
@@ -1487,30 +1588,43 @@ export async function renderEditor(root, ctx, rawId, query) {
       currentColorEl.innerHTML = '';
       return;
     }
-    const count = countsMap.get(tool.color) || 0;
+    const totalCount = countsMap.get(tool.color) || 0;
+    const doneCount = Math.min(totalCount, placedByColor.get(tool.color) || 0);
+    const left = Math.max(0, totalCount - doneCount);
+    let countText = '暂未使用';
+    if (totalCount) countText = left ? `待填 ${fmtNum(left)} / ${fmtNum(totalCount)}` : `已填完 ${fmtNum(totalCount)}`;
     currentColorEl.innerHTML = `
       <span class="cc-swatch" style="background:${c.hex}"></span>
       <div class="cc-text"><small>当前颜色</small><b>${esc(c.code)} · ${esc(c.series_name)}</b></div>
-      <span class="cc-count">${count ? `${fmtNum(count)} 颗` : '暂未使用'}</span>`;
+      <span class="cc-count">${countText}</span>`;
   }
 
   function renderUsage() {
     if (!usageHost) return;
-    if (usageSummary) usageSummary.textContent = usageCounts.length ? `共 ${usageCounts.length} 色 · 按用量排序` : '';
+    const beads = statsSnapshot.beads;
+    if (usageSummary) usageSummary.textContent = usageCounts.length ? `已填 ${fmtNum(placedCount)} / ${fmtNum(beads)} 格 · ${usageCounts.length} 色` : '';
+    if (usageClear) usageClear.hidden = !usageQuery;
     if (!usageCounts.length) {
-      usageHost.innerHTML = `<div class="usage-empty">${icon('palette')}<p>还没有涂上颜色。<br>从色板选一颗豆子，开始画第一格吧。</p></div>`;
+      usageHost.innerHTML = `<div class="usage-empty">${icon('palette')}<p>还没有涂上颜色。<br>从色板选一颗豆子，在图纸上填第一格吧。</p></div>`;
       return;
     }
     const max = usageCounts[0].count || 1;
-    usageHost.innerHTML = usageCounts
-      .map((c, i) => {
+    const searching = !!usageQuery.trim();
+    const rows = usageCounts.filter((c) => matchColorQuery(c, usageQuery));
+    if (!rows.length) {
+      usageHost.innerHTML = `<p class="swatch-empty">没有找到匹配的用色，换个关键词试试</p>`;
+      return;
+    }
+    usageHost.innerHTML = rows
+      .map((c) => {
         const pct = Math.max(5, Math.round((c.count / max) * 100));
-        return `<button type="button" class="usage-row ${c.index === tool.color ? 'is-active' : ''}" data-color-index="${c.index}" title="点击选用 ${c.code}">
+        const done = Math.min(c.count, placedByColor.get(c.index) || 0);
+        const left = Math.max(0, c.count - done);
+        return `<button type="button" class="usage-row ${c.index === tool.color ? 'is-active' : ''} ${left === 0 ? 'is-done' : ''}" data-color-index="${c.index}" title="${esc(c.code)} · ${esc(c.series_name)} · 共 ${fmtNum(c.count)} 颗，已填 ${fmtNum(done)} 颗，还差 ${fmtNum(left)} 颗">
           <span class="usage-swatch" style="background:${c.hex}"></span>
           <span class="usage-code"><b>${esc(c.code)}</b><small>${esc(c.series_name)}</small></span>
           <span class="usage-bar"><i style="width:${pct}%;background:${c.hex}"></i></span>
-          <span class="usage-count">${fmtNum(c.count)}</span>
-          <span class="usage-rank">${i + 1}</span>
+          <span class="usage-count">${left ? fmtNum(left) : icon('check')}</span>
         </button>`;
       })
       .join('');
@@ -1531,7 +1645,38 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   /* ----------------------------- 统计 ----------------------------- */
 
-  const statsSnapshot = { beads: 0, colors: 0 };
+  const statsSnapshot = { beads: 0, colors: 0, placed: 0 };
+  let placedByColor = new Map();
+  let usageQuery = '';
+
+  /** 统计已填色（已拼成豆子）的总数与各色数量；只在 cells 仍有颜色的格子上计入 */
+  function recountPlaced() {
+    let n = 0;
+    const byColor = new Map();
+    for (let i = 0; i < total; i++) {
+      if (!placed[i] || cells[i] < 0) continue;
+      n++;
+      byColor.set(cells[i], (byColor.get(cells[i]) || 0) + 1);
+    }
+    placedCount = n;
+    placedByColor = byColor;
+    statsSnapshot.placed = n;
+    return n;
+  }
+
+  function updateProgressUI() {
+    const beads = statsSnapshot.beads;
+    const pct = beads > 0 ? Math.min(100, Math.round((placedCount / beads) * 100)) : 0;
+    if (progressBar) progressBar.style.width = `${pct}%`;
+    if (progressText) progressText.textContent = beads > 0 ? `已填 ${fmtNum(placedCount)} / ${fmtNum(beads)}` : '已填 0 / 0';
+    if (progressChip) {
+      const done = beads > 0 && placedCount >= beads;
+      progressChip.classList.toggle('is-done', done);
+      progressChip.title = beads > 0
+        ? `填色进度 ${pct}%：${done ? '整张图纸已经填完啦' : `还差 ${fmtNum(beads - placedCount)} 格没填`}`
+        : '图纸还没上色，先从色板挑一个颜色吧';
+    }
+  }
 
   function refreshStats() {
     const stats = statsFromCells(cells);
@@ -1539,6 +1684,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     statsSnapshot.colors = stats.colors;
     usageCounts = countsFromCells(cells, palette);
     countsMap = new Map(usageCounts.map((c) => [c.index, c.count]));
+    recountPlaced();
+    updateProgressUI();
+    updateHoverInfo();
     renderUsage();
     renderCurrentColor();
     syncAutoFillBtn();
@@ -1562,8 +1710,10 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (stepsRedoBtn) stepsRedoBtn.disabled = !editable || !redoStack.length;
   }
 
-  /** 把一步操作概括成一句人话，显示在步骤面板里 */
-  function summarizeOps(ops) {
+  /** 把一步操作概括成一句人话，显示在步骤面板里（颜色改动 + 填色/取下进度） */
+  function summarizeOps(rec) {
+    const ops = Array.isArray(rec) ? rec : rec?.ops || [];
+    const marks = Array.isArray(rec?.marks) ? rec.marks : [];
     let erased = 0;
     const codes = new Map();
     let painted = 0;
@@ -1577,6 +1727,12 @@ export async function renderEditor(root, ctx, rawId, query) {
       const code = palette[after]?.code || `#${after}`;
       codes.set(code, (codes.get(code) || 0) + 1);
     });
+    let filled = 0;
+    let taken = 0;
+    marks.forEach((m) => {
+      if (m[2] === 1) filled++;
+      else if (m[2] === 0) taken++;
+    });
     const parts = [];
     if (codes.size) {
       const list = [...codes.entries()].sort((a, b) => b[1] - a[1]);
@@ -1584,7 +1740,9 @@ export async function renderEditor(root, ctx, rawId, query) {
       else parts.push(`${list[0][0]} 等 ${list.length} 色 · ${painted} 格`);
     }
     if (erased) parts.push(`擦除 ${erased} 格`);
-    return parts.join(' · ') || `改动 ${ops.length} 格`;
+    if (filled) parts.push(`填上 ${fmtNum(filled)} 格`);
+    if (taken) parts.push(`取下 ${fmtNum(taken)} 颗`);
+    return parts.join(' · ') || `改动 ${ops.length + marks.length} 格`;
   }
 
   function renderSteps() {
@@ -1598,7 +1756,11 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
     const rowHtml = (rec, kind) => {
       const isUndo = kind === 'undo';
-      const count = rec.ops.length;
+      // 同一格可能同时改了颜色和填色进度，按格去重后再显示步数
+      const touched = new Set();
+      (rec.ops || []).forEach((o) => touched.add(o[0]));
+      (rec.marks || []).forEach((m) => touched.add(m[0]));
+      const count = touched.size || 1;
       return `<div class="step-row ${isUndo ? '' : 'is-redo'}" data-step-seq="${rec.seq}" data-step-kind="${kind}">
         <span class="step-no">${rec.seq}</span>
         <div class="step-main">
@@ -1630,7 +1792,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   function revertRecord(rec, onlyUntouched = false) {
     let changed = 0;
     let skipped = 0;
-    rec.ops.forEach(([i, before, after]) => {
+    (rec.ops || []).forEach(([i, before, after]) => {
       if (onlyUntouched && cells[i] !== after) {
         skipped++;
         return;
@@ -1641,15 +1803,33 @@ export async function renderEditor(root, ctx, rawId, query) {
         changed++;
       }
     });
+    (rec.marks || []).forEach(([i, before, after]) => {
+      if (onlyUntouched && placed[i] !== after) {
+        skipped++;
+        return;
+      }
+      if (placed[i] !== before) {
+        placed[i] = before;
+        pendingMarks.set(i, before);
+        changed++;
+      }
+    });
     return { changed, skipped };
   }
 
   function reapplyRecord(rec) {
     let changed = 0;
-    rec.ops.forEach(([i, , after]) => {
+    (rec.ops || []).forEach(([i, , after]) => {
       if (cells[i] !== after) {
         cells[i] = after;
         pending.set(i, after);
+        changed++;
+      }
+    });
+    (rec.marks || []).forEach(([i, , after]) => {
+      if (placed[i] !== after) {
+        placed[i] = after;
+        pendingMarks.set(i, after);
         changed++;
       }
     });
@@ -1674,18 +1854,19 @@ export async function renderEditor(root, ctx, rawId, query) {
   }
 
   function afterLocalChange(record) {
-    if (record && record.ops.length) {
+    const stepCells = record ? (record.ops?.length || 0) + (record.marks?.length || 0) : 0;
+    if (record && stepCells) {
       stepSeq++;
       record.seq = stepSeq;
       record.at = Date.now();
-      record.summary = summarizeOps(record.ops);
+      record.summary = summarizeOps(record);
       undoStack.push(record);
       if (undoStack.length > MAX_UNDO) undoStack.shift();
       redoStack.length = 0;
     }
     updateUndoUI();
     renderSteps();
-    if (pending.size) {
+    if (pending.size || pendingMarks.size) {
       setSaveState('dirty');
       scheduleFlush(500);
     }
@@ -1809,18 +1990,14 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (!editable) return;
     const target = cells[startIdx];
     const replacement = tool.color;
-    if (target === replacement) {
-      toast('这里已经是这个颜色啦', 'info', 1400);
-      return;
-    }
     const seen = new Uint8Array(total);
     const stack = [startIdx];
     seen[startIdx] = 1;
-    const changed = [];
+    const region = [];
     while (stack.length) {
       const i = stack.pop();
       if (cells[i] !== target) continue;
-      changed.push(i);
+      region.push(i);
       const x = i % W;
       const y = (i - x) / W;
       if (x > 0 && !seen[i - 1]) {
@@ -1840,29 +2017,89 @@ export async function renderEditor(root, ctx, rawId, query) {
         stack.push(i + W);
       }
     }
-    if (!changed.length) return;
+    if (!region.length) return;
     const ops = [];
-    for (const i of changed) {
+    const marks = [];
+    if (target === replacement) {
+      // 同色填充：把这一片还没填色的格子直接填好（已填好的不动）
+      for (const i of region) {
+        if (placed[i]) continue;
+        placed[i] = 1;
+        pendingMarks.set(i, 1);
+        marks.push([i, 0, 1]);
+      }
+      if (!marks.length) {
+        toast('这一片已经填好啦', 'info', 1400);
+        return;
+      }
+      afterLocalChange({ ops, marks });
+      return;
+    }
+    for (const i of region) {
       const before = cells[i];
       cells[i] = replacement;
       pending.set(i, replacement);
       ops.push([i, before, replacement]);
+      if (!placed[i]) {
+        placed[i] = 1;
+        pendingMarks.set(i, 1);
+        marks.push([i, 0, 1]);
+      }
     }
-    afterLocalChange({ ops });
+    afterLocalChange({ ops, marks });
   }
 
   function paintAt(idx, erase) {
-    const after = erase ? -1 : tool.color;
     const before = cells[idx];
-    if (before === undefined || before === after) return false;
-    cells[idx] = after;
-    pending.set(idx, after);
-    if (stroke) {
-      const rec = stroke.ops.get(idx);
-      if (rec) rec.after = after;
-      else stroke.ops.set(idx, { before, after });
+    if (before === undefined) return false;
+    if (erase) {
+      // 橡皮/右键：先「取下」已经填好的豆子，回到半透明图纸；同一笔里不重复改同一格
+      if (stroke && stroke.marks.has(idx) && stroke.marks.get(idx).after === 0) return false;
+      if (before >= 0 && placed[idx]) {
+        placed[idx] = 0;
+        pendingMarks.set(idx, 0);
+        if (stroke) {
+          const m = stroke.marks.get(idx);
+          if (m) m.after = 0;
+          else stroke.marks.set(idx, { before: 1, after: 0 });
+        }
+        return true;
+      }
+      if (before < 0) return false;
+      // 还没填色的图纸格：擦掉这一格的图纸颜色（变成空格子）
+      cells[idx] = -1;
+      pending.set(idx, -1);
+      if (stroke) {
+        const rec = stroke.ops.get(idx);
+        if (rec) rec.after = -1;
+        else stroke.ops.set(idx, { before, after: -1 });
+      }
+      return true;
     }
-    return true;
+    const after = tool.color;
+    let changed = false;
+    if (before !== after) {
+      cells[idx] = after;
+      pending.set(idx, after);
+      if (stroke) {
+        const rec = stroke.ops.get(idx);
+        if (rec) rec.after = after;
+        else stroke.ops.set(idx, { before, after });
+      }
+      changed = true;
+    }
+    // 画笔落到哪一格，哪一格就算「填好色」：半透明图纸 + 色号换成拼好的豆子
+    if (!placed[idx]) {
+      placed[idx] = 1;
+      pendingMarks.set(idx, 1);
+      if (stroke) {
+        const m = stroke.marks.get(idx);
+        if (m) m.after = 1;
+        else stroke.marks.set(idx, { before: 0, after: 1 });
+      }
+      changed = true;
+    }
+    return changed;
   }
 
   function strokeLine(x0, y0, x1, y1, erase) {
@@ -1908,11 +2145,17 @@ export async function renderEditor(root, ctx, rawId, query) {
   function updateHoverInfo() {
     if (!hoverInfo) return;
     if (inGrid(hover.ix, hover.iy)) {
-      const idx = cells[hover.iy * W + hover.ix];
+      const cellIndex = hover.iy * W + hover.ix;
+      const idx = cells[cellIndex];
       const col = idx >= 0 ? palette[idx] : null;
-      hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 ${col ? `· <b>${esc(col.code)} ${esc(col.series_name)}</b>` : '· 空格子'}`;
+      if (col) {
+        const state = viewPrefs.preview ? '成品预览' : placed[cellIndex] ? '已拼好' : '待填色';
+        hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · <b>${esc(col.code)} ${esc(col.series_name)}</b> · ${state}`;
+      } else {
+        hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · 空格子`;
+      }
     } else {
-      hoverInfo.innerHTML = `${icon('info')} 把一颗颗豆子拼上去 · 按住拖动连续涂色 · 滚轮缩放 · 空格拖动画面 · 右键擦除`;
+      hoverInfo.innerHTML = `${icon('info')} 按住拖动填色 · 放大后图纸格底部显示色号 · 滚轮缩放 · 右键取下`;
     }
   }
 
@@ -1966,7 +2209,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       return;
     }
     const erase = tool.current === 'eraser' || e.button === 2;
-    stroke = { ops: new Map(), lastX: pt.ix, lastY: pt.iy, erase };
+    stroke = { ops: new Map(), marks: new Map(), lastX: pt.ix, lastY: pt.iy, erase };
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (err) {
@@ -2008,8 +2251,12 @@ export async function renderEditor(root, ctx, rawId, query) {
     s.ops.forEach((v, i) => {
       if (v.before !== v.after) ops.push([i, v.before, v.after]);
     });
-    if (ops.length) {
-      afterLocalChange({ ops });
+    const marks = [];
+    s.marks.forEach((v, i) => {
+      if (v.before !== v.after) marks.push([i, v.before, v.after]);
+    });
+    if (ops.length || marks.length) {
+      afterLocalChange({ ops, marks });
     } else {
       requestDraw();
     }
@@ -2101,7 +2348,7 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   async function flush() {
     if (saving || disposed || destroyed) return;
-    if (!pending.size) {
+    if (!pending.size && !pendingMarks.size) {
       if (saveState === 'dirty') setSaveState('saved');
       return;
     }
@@ -2144,10 +2391,47 @@ export async function renderEditor(root, ctx, rawId, query) {
           return;
         }
       }
+      // 云拼豆填色进度：按 set / clear 增量提交，服务端按位合并后回传整幅位图
+      if (pendingMarks.size) {
+        const markEntries = [...pendingMarks.entries()];
+        for (let off = 0; off < markEntries.length; off += BATCH) {
+          const chunk = markEntries.slice(off, off + BATCH);
+          const set = [];
+          const clear = [];
+          chunk.forEach(([i, v]) => {
+            if (v === 1) set.push(i);
+            else clear.push(i);
+          });
+          let mRes = null;
+          let mErr = null;
+          for (let attempt = 0; attempt < 3 && !mRes; attempt++) {
+            try {
+              mRes = await api(`/patterns/${id}/progress`, { method: 'POST', body: { set, clear, ...authBody() } });
+            } catch (e) {
+              mErr = e;
+              if (e && (e.status === 401 || e.status === 403 || e.status === 400 || e.status === 422)) throw e;
+              if (attempt < 2) await new Promise((r) => setTimeout(r, 200));
+            }
+          }
+          if (!mRes) throw mErr || new Error('进度保存失败');
+          chunk.forEach(([i, v]) => {
+            if (pendingMarks.get(i) === v) pendingMarks.delete(i);
+          });
+          if (mRes.progress !== undefined) {
+            progressRev = Math.max(progressRev, Number(mRes.progress_rev) || 0);
+            applyProgressBits(String(mRes.progress));
+          }
+          if (mRes.updated_at) lastSavedAt = Number(mRes.updated_at) || lastSavedAt;
+          if (disposed || destroyed) {
+            saving = false;
+            return;
+          }
+        }
+      }
       retryDelay = 800;
       saving = false;
       if (disposed) return;
-      if (pending.size) {
+      if (pending.size || pendingMarks.size) {
         saveState = 'dirty';
         updateSaveState();
         scheduleFlush(160);
@@ -2202,28 +2486,40 @@ export async function renderEditor(root, ctx, rawId, query) {
   }
 
   function flushBeacon() {
-    if (!editable || !pending.size || destroyed) return;
-    const entries = [...pending.entries()];
-    const body = JSON.stringify(opsPayload(entries, randomId(24)));
-    let sent = false;
-    try {
-      fetch(`/api/patterns/${id}/ops`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Pindou-Api': '1' },
-        body,
-        credentials: 'same-origin',
-        keepalive: true,
-      }).catch(() => {});
-      sent = true;
-    } catch (err) {
-      sent = false;
-    }
-    if (!sent && typeof navigator.sendBeacon === 'function') {
+    if (!editable || destroyed) return;
+    if (!pending.size && !pendingMarks.size) return;
+    const post = (url, payload) => {
+      const body = JSON.stringify(payload);
+      let sent = false;
       try {
-        navigator.sendBeacon(`/api/patterns/${id}/ops`, new Blob([body], { type: 'application/json' }));
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Pindou-Api': '1' },
+          body,
+          credentials: 'same-origin',
+          keepalive: true,
+        }).catch(() => {});
+        sent = true;
       } catch (err) {
-        /* 忽略 */
+        sent = false;
       }
+      if (!sent && typeof navigator.sendBeacon === 'function') {
+        try {
+          navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+        } catch (err) {
+          /* 忽略 */
+        }
+      }
+    };
+    if (pending.size) post(`/api/patterns/${id}/ops`, opsPayload([...pending.entries()], randomId(24)));
+    if (pendingMarks.size) {
+      const set = [];
+      const clear = [];
+      pendingMarks.forEach((v, i) => {
+        if (v === 1) set.push(i);
+        else clear.push(i);
+      });
+      post(`/api/patterns/${id}/progress`, { set, clear, ...authBody() });
     }
   }
 
@@ -2235,6 +2531,33 @@ export async function renderEditor(root, ctx, rawId, query) {
   document.addEventListener('visibilitychange', onVisibility);
 
   /* ----------------------------- 接收远端操作 ----------------------------- */
+
+  /** 用服务端回传的位图替换本地填色进度，并把还没提交的本地标记盖回最上面 */
+  function applyProgressBits(str) {
+    const next = decodeProgressBits(str, total);
+    pendingMarks.forEach((v, i) => {
+      if (i >= 0 && i < total) next[i] = v;
+    });
+    placed = next;
+    recountPlaced();
+    requestDraw();
+    requestStats();
+  }
+
+  /** 收到填色进度（实时广播 / 轮询 / 重连补拉 / 自己提交的回包） */
+  function applyProgressMessage(msg) {
+    if (!msg || disposed) return;
+    if (msg.progress_rev !== undefined) progressRev = Math.max(progressRev, Number(msg.progress_rev) || 0);
+    if (msg.progress === undefined) return;
+    const prev = placedCount;
+    applyProgressBits(String(msg.progress));
+    const own = msg.clientId && msg.clientId === identity.clientId;
+    if (!own && !msg.silent && placedCount !== prev) {
+      const who = msg.actor?.name || '有成员';
+      const diff = placedCount - prev;
+      showActivity(diff > 0 ? `${who} 填上了 ${fmtNum(diff)} 格豆子` : `${who} 取下了 ${fmtNum(-diff)} 颗豆子`);
+    }
+  }
 
   function applyOpMessage(msg) {
     if (!msg || disposed) return;
@@ -2270,7 +2593,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
   }
 
-  function applyReset(list, revision) {
+  function applyReset(list, revision, meta) {
     if (Array.isArray(list)) {
       for (let i = 0; i < total; i++) {
         const v = Number(list[i]);
@@ -2280,6 +2603,10 @@ export async function renderEditor(root, ctx, rawId, query) {
       pending.forEach((c, i) => {
         if (i >= 0 && i < total) cells[i] = c;
       });
+    }
+    if (meta && meta.progress !== undefined) {
+      if (meta.progress_rev !== undefined) progressRev = Math.max(progressRev, Number(meta.progress_rev) || 0);
+      applyProgressBits(String(meta.progress));
     }
     if (Number(revision) > rev) rev = Number(revision);
     requestDraw();
@@ -2584,10 +2911,14 @@ export async function renderEditor(root, ctx, rawId, query) {
         onMeta(msg) {
           applyMeta(msg);
         },
-        onReset(list, revision) {
-          applyReset(list, revision);
+        onProgress(msg) {
+          applyProgressMessage(msg);
+        },
+        onReset(list, revision, meta) {
+          applyReset(list, revision, meta);
         },
         getRevision: () => rev,
+        getProgressRev: () => progressRev,
         getLastMessageId: () => lastMessageId,
       },
     });
@@ -2978,17 +3309,17 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   /** 一键填满前先把还没落库的本地改动保存好，避免「刚画的几格」被覆盖或漏算 */
   async function settlePendingBeforeFill() {
-    if (!pending.size) return true;
+    if (!pending.size && !pendingMarks.size) return true;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
     }
     await flush();
-    for (let k = 0; k < 24 && (saving || pending.size); k++) {
+    for (let k = 0; k < 24 && (saving || pending.size || pendingMarks.size); k++) {
       await new Promise((r) => setTimeout(r, 150));
-      if (!saving && pending.size && editable) await flush();
+      if (!saving && (pending.size || pendingMarks.size) && editable) await flush();
     }
-    return !pending.size && !saving;
+    return !pending.size && !pendingMarks.size && !saving;
   }
 
   function applyAutoFillResult(res, before, self = false) {
@@ -3000,6 +3331,12 @@ export async function renderEditor(root, ctx, rawId, query) {
       }
     }
     pending.clear();
+    pendingMarks.clear();
+    if (res.progress !== undefined) {
+      // 一键填满补出来的格子服务端已标记为已填色，画布上直接显示成拼好的豆子
+      progressRev = Math.max(progressRev, Number(res.progress_rev) || 0);
+      placed = decodeProgressBits(String(res.progress), total);
+    }
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -3438,20 +3775,99 @@ export async function renderEditor(root, ctx, rawId, query) {
     btn.addEventListener('click', () => setSideTab(btn.dataset.sideTab));
   });
 
+  /* 画布显示开关：图纸引导层 / 色号 / 网格 / 成品预览（可切换，记在本机） */
+  function applyViewToggleUI() {
+    $$('[data-view-toggle]', $root).forEach((btn) => {
+      const on = !!viewPrefs[btn.dataset.viewToggle];
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    wrap.classList.toggle('is-preview', !!viewPrefs.preview);
+  }
+
+  function toggleView(key) {
+    if (!(key in viewPrefs)) return;
+    viewPrefs[key] = !viewPrefs[key];
+    saveViewPrefs(viewPrefs);
+    applyViewToggleUI();
+    updateHoverInfo();
+    requestDraw();
+  }
+
+  $$('[data-view-toggle]', $root).forEach((btn) => {
+    btn.addEventListener('click', () => toggleView(btn.dataset.viewToggle));
+  });
+
+  function refreshPaletteUI() {
+    renderSeriesTabs();
+    renderSwatches();
+  }
+
   seriesHost?.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-series]');
     if (!btn) return;
     seriesFilter = btn.dataset.series;
     paletteQuery = '';
     if (paletteSearch) paletteSearch.value = '';
-    renderSeriesTabs();
-    renderSwatches();
+    refreshPaletteUI();
   });
 
   paletteSearch?.addEventListener('input', () => {
     paletteQuery = paletteSearch.value || '';
-    renderSeriesTabs();
-    renderSwatches();
+    refreshPaletteUI();
+  });
+
+  paletteSearch?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      paletteQuery = '';
+      paletteSearch.value = '';
+      refreshPaletteUI();
+    } else if (e.key === 'Enter') {
+      // 回车直接选中第一个搜索结果，键盘找色更快
+      const first = swatchesHost?.querySelector('[data-color-index]');
+      if (first) {
+        e.preventDefault();
+        selectColor(Number(first.dataset.colorIndex));
+      }
+    }
+  });
+
+  paletteClear?.addEventListener('click', () => {
+    paletteQuery = '';
+    if (paletteSearch) {
+      paletteSearch.value = '';
+      paletteSearch.focus();
+    }
+    refreshPaletteUI();
+  });
+
+  /* 用色清单搜索：色号 / 色名 / 色系 / HEX */
+  usageSearch?.addEventListener('input', () => {
+    usageQuery = usageSearch.value || '';
+    renderUsage();
+  });
+
+  usageSearch?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      usageQuery = '';
+      usageSearch.value = '';
+      renderUsage();
+    } else if (e.key === 'Enter') {
+      const first = usageHost?.querySelector('[data-color-index]');
+      if (first) {
+        e.preventDefault();
+        selectColor(Number(first.dataset.colorIndex));
+      }
+    }
+  });
+
+  usageClear?.addEventListener('click', () => {
+    usageQuery = '';
+    if (usageSearch) {
+      usageSearch.value = '';
+      usageSearch.focus();
+    }
+    renderUsage();
   });
 
   swatchesHost?.addEventListener('click', (e) => {
@@ -3571,6 +3987,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   setTool('pencil');
   updateUndoUI();
   setSyncState('idle');
+  applyViewToggleUI();
   renderSeriesTabs();
   renderSwatches();
   renderMembers();

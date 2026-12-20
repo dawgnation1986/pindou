@@ -215,6 +215,56 @@ export function drawChartCell(g, x, y, cell, col, showCode = true) {
   return true;
 }
 
+/** 两色按比例混合：t=1 全取 a，t=0 全取 b */
+function mixHex(a, b, t) {
+  const [ar, ag, ab] = hexToRgb(a);
+  const [br, bg, bb] = hexToRgb(b);
+  return rgbToHex(ar * t + br * (1 - t), ag * t + bg * (1 - t), ab * t + bb * (1 - t));
+}
+
+export const GUIDE_ALPHA = 0.34;
+
+/**
+ * 云拼豆「图纸引导格」：还没填色的格子显示成半透明目标色块，
+ * 色号压在格子底部（不是正中），像数字油画/填色本的底稿。
+ * 填完色后该格改用 drawPatternCell 画成实心豆子，色号随之消失。
+ * 返回是否画出了色号文字。
+ */
+export function drawGuideCell(g, x, y, cell, col, showCode = true) {
+  const base = col.base || '#CCCCCC';
+  // 半透明色块：透出下面的奶油底板，形成“还没拼、只是图纸”的底稿感
+  g.fillStyle = rgbaOf(base, GUIDE_ALPHA);
+  g.fillRect(x, y, cell + 0.35, cell + 0.35);
+  if (cell >= 7) {
+    // 极淡的内描边，让每格底稿有一点纸面边界
+    g.save();
+    g.strokeStyle = rgbaOf(base, 0.55);
+    g.lineWidth = Math.max(0.6, Math.min(1.2, cell * 0.03));
+    g.strokeRect(x + g.lineWidth / 2, y + g.lineWidth / 2, cell - g.lineWidth, cell - g.lineWidth);
+    g.restore();
+  }
+  const code = col.code;
+  if (!showCode || !code || cell < 9) return false;
+  // 色号贴在格子底部：先按宽度求最大字号，再限制在格子高度的约 30% 以内
+  g.save();
+  const widthFont = fitCodeFont(g, code, cell, 0.84);
+  const font = Math.min(widthFont, cell * 0.3);
+  if (font < 5.9) {
+    g.restore();
+    return false;
+  }
+  // 半透明块叠在奶油底板上的实际颜色，用来挑对比度更高的墨色
+  const blend = mixHex(base, '#F9F2E6', GUIDE_ALPHA);
+  g.font = `700 ${font.toFixed(2)}px ${CODE_FONT}`;
+  g.fillStyle = codeInkFor(blend);
+  g.globalAlpha = 0.96;
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.fillText(code, x + cell / 2, y + cell - Math.max(1.1, cell * 0.075));
+  g.restore();
+  return true;
+}
+
 /* ---- 立体拼豆（近景）绘制与离屏缓存 ---------------------------------- */
 
 const BEAD_SPRITES = new Map();

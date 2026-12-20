@@ -2687,3 +2687,185 @@ html[data-dark='1'] .cheat-stamp.is-clean {
     grid-template-columns: 1fr;
   }
 }
+
+/* --------------------------------------------------------------------------
+   第十轮：云拼豆填色（半透明图纸引导层 + 底部色号 + 填完变豆子）
+   画布显示开关（图纸 / 色号 / 网格 / 预览成品）、填色进度、色板与用色搜索
+   -------------------------------------------------------------------------- */
+
+/* 顶栏「已填 X / Y」进度胶囊，内部有淡淡的进度底纹 */
+.ed-progress {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  background: var(--cream-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.ed-progress i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: rgba(143, 163, 107, 0.34);
+  transition: width 0.28s ease;
+}
+
+.ed-progress span {
+  position: relative;
+  z-index: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ed-progress.is-done {
+  border-color: #8fa36b;
+  color: #55663c;
+}
+
+.ed-progress.is-done i {
+  background: rgba(143, 163, 107, 0.5);
+}
+
+/* 画布左上角的显示开关组 */
+.ed-view-toggles {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: calc(100% - 28px);
+  padding: 3px;
+  border: 1.6px solid rgba(var(--ink-rgb), 0.18);
+  border-radius: 14px;
+  background: rgba(var(--card-rgb), 0.9);
+  box-shadow: 0 2px 0 rgba(var(--ink-rgb), 0.1);
+}
+
+.ed-view-toggles button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.ed-view-toggles button .ico {
+  width: 14px;
+  height: 14px;
+}
+
+.ed-view-toggles button:hover {
+  background: var(--cream-2);
+  color: var(--ink);
+}
+
+.ed-view-toggles button.is-on {
+  background: var(--ink);
+  color: var(--cream-1);
+}
+
+/* 搜索框内的清空按钮 + 色板结果提示 */
+.ed-search-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--cream-2);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.ed-search-clear:hover {
+  background: var(--ink);
+  color: var(--cream-1);
+}
+
+.ed-search-clear .ico {
+  width: 12px;
+  height: 12px;
+}
+
+.ed-search-clear[hidden] {
+  display: none;
+}
+
+.ed-palette-meta {
+  flex: none;
+  margin-top: -4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-3);
+}
+
+.ed-palette-meta b {
+  color: var(--ink);
+}
+
+/* 用色清单：每个颜色显示「还差几颗」，填完的颜色打勾并变淡 */
+.usage-row.is-done {
+  opacity: 0.62;
+}
+
+.usage-row.is-done .usage-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: #5e7d46;
+}
+
+.usage-row.is-done .usage-count .ico {
+  width: 15px;
+  height: 15px;
+}
+
+.usage-row.is-done .usage-bar i {
+  opacity: 0.5;
+}
+
+@media (max-width: 720px) {
+  .ed-view-toggles {
+    top: 8px;
+    left: 8px;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 12px;
+  }
+
+  .ed-view-toggles button {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .ed-view-toggles button .ico {
+    width: 13px;
+    height: 13px;
+  }
+}

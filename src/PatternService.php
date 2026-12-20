@@ -415,6 +415,9 @@ final class PatternService
         }
         $out = self::summary($p, $role === 'owner', $owner, $liked);
         $out['cells'] = self::decodeCells((string) $p['cells']);
+        // 云拼豆填色进度（base64 位图：1=已填色/已拼成豆子，0=未填、显示半透明图纸引导层）
+        $out['progress'] = (string) ($p['progress'] ?? '');
+        $out['progress_rev'] = (int) ($p['progress_rev'] ?? 0);
         $out['can_edit'] = $access['can_edit'];
         $out['is_owner'] = $role === 'owner';
         $out['role'] = $role;
@@ -934,6 +937,173 @@ final class PatternService
     }
 
     /* ---------------------------------------------------------------------
+     * 云拼豆填色进度：每格 1 bit 的位图（1=已填色/已拼成豆子，0=图纸引导层）
+     * 与 cells 设计数据分开保存：封面、广场、导出仍以完整设计为准；
+     * 写入是幂等的 set/clear 位操作，多人同时填色可安全合并。
+     * ------------------------------------------------------------------ */
+
+    /** 把 base64 位图解码成定长字节串（不足补 0） */
+    private static function progressBytes(string $b64, int $total): string
+    {
+        $need = intdiv($total + 7, 8);
+        $raw = $b64 === '' ? '' : base64_decode($b64, true);
+        if (!is_string($raw)) {
+            $raw = '';
+        }
+        if (strlen($raw) < $need) {
+            $raw = str_pad($raw, $need, "\0");
+        } elseif (strlen($raw) > $need) {
+            $raw = substr($raw, 0, $need);
+        }
+        return $raw;
+    }
+
+    private static function setProgressBit(string &$bytes, int $index, bool $on): void
+    {
+        $bi = $index >> 3;
+        $mask = 1 << ($index & 7);
+        $v = ord($bytes[$bi]);
+        $v = $on ? ($v | $mask) : ($v & ~$mask);
+        $bytes[$bi] = chr($v);
+    }
+
+    private static function countProgressBits(string $bytes, int $total): int
+    {
+        $need = intdiv($total + 7, 8);
+        $count = 0;
+        $lastKeep = ($total & 7) === 0 ? 0xff : (1 << ($total & 7)) - 1;
+        for ($b = 0; $b < $need; $b++) {
+            $v = ord($bytes[$b]);
+            if ($b === $need - 1) {
+                $v &= $lastKeep;
+            }
+            while ($v) {
+                $v &= $v - 1;
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    public static function applyProgress(int $patternId, array $input): array
+    {
+        $token = self::tokenFromRequest($input);
+        $access = self::access($patternId, $token, self::roomTicketFromRequest($input));
+        if (!$access['can_edit']) {
+            Http::fail('只有画室成员可以修改图纸，先让主人发你邀请链接吧', 403, ['code' => 'readonly']);
+        }
+        $isOwner = $access['role'] === 'owner';
+        $actorKeyNow = $isOwner
+            ? 'u:' . (int) $access['user']['id']
+            : RoomService::actorKey($access['user'] ?? null, Http::str($input['guest_id'] ?? ''));
+        if (!$isOwner && RoomService::isBanned($patternId, $actorKeyNow)) {
+            $ctrl = RoomService::controls($patternId, $actorKeyNow);
+            Http::fail('你已被主人请出画室，暂时不能再编辑这张图纸', 403, ['code' => 'kicked', 'banned_until' => $ctrl['banned_until']]);
+        }
+        if ((int) ($access['pattern']['collab_frozen'] ?? 0) === 1 && !$isOwner) {
+            Http::fail('主人暂时离开了画室，画室已冻结，等主人回来再继续编辑吧', 403, ['code' => 'frozen']);
+        }
+        RateLimiter::hit('ops:' . App::clientIp(), 600, 60, '保存改动太快了');
+
+        $rawSet = $input['set'] ?? [];
+        $rawClear = $input['clear'] ?? [];
+        if (!is_array($rawSet)) {
+            $rawSet = [];
+        }
+        if (!is_array($rawClear)) {
+            $rawClear = [];
+        }
+        if (count($rawSet) + count($rawClear) > 6000) {
+            Http::fail('这一批改动太多了，请分批保存');
+        }
+        $width = (int) $access['pattern']['width'];
+        $height = (int) $access['pattern']['height'];
+        $total = $width * $height;
+        $marks = [];
+        foreach ($rawSet as $i) {
+            $i = (int) $i;
+            if ($i >= 0 && $i < $total) {
+                $marks[$i] = 1;
+            }
+        }
+        foreach ($rawClear as $i) {
+            $i = (int) $i;
+            if ($i >= 0 && $i < $total) {
+                $marks[$i] = 0;
+            }
+        }
+        if (!$marks) {
+            Http::fail('没有收到要保存的填色进度');
+        }
+        $clientId = substr(preg_replace('/[^A-Za-z0-9_\-]/', '', Http::str($input['client_id'] ?? '')) ?: '', 0, 64);
+        $role = $access['role'];
+        if ($isOwner) {
+            $actorName = (string) $access['user']['display_name'];
+            $actorColor = (string) $access['user']['avatar_color'];
+        } else {
+            $actorName = self::cleanActorName(Http::str($input['actor_name'] ?? '拼豆搭子'));
+            $actorColor = self::cleanColor(Http::str($input['actor_color'] ?? ''));
+        }
+
+        $pdo = Db::pdo();
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            $fresh = Db::one('SELECT * FROM patterns WHERE id = ?', [$patternId]);
+            if (!$fresh) {
+                $pdo->exec('ROLLBACK');
+                Http::fail('图纸不存在了', 404);
+            }
+            $bytes = self::progressBytes((string) ($fresh['progress'] ?? ''), $total);
+            foreach ($marks as $i => $v) {
+                self::setProgressBit($bytes, $i, $v === 1);
+            }
+            $progress = base64_encode($bytes);
+            $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
+            $now = App::now();
+            Db::run(
+                'UPDATE patterns SET progress = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
+                [$progress, $progressRev, $now, $patternId]
+            );
+            $pdo->exec('COMMIT');
+        } catch (\Throwable $e) {
+            $pdo->exec('ROLLBACK');
+            throw $e;
+        }
+
+        $placed = self::countProgressBits($bytes, $total);
+        $setList = [];
+        $clearList = [];
+        foreach ($marks as $i => $v) {
+            if ($v === 1) {
+                $setList[] = $i;
+            } else {
+                $clearList[] = $i;
+            }
+        }
+        Realtime::publish('pattern:' . $patternId, [
+            'type' => 'progress',
+            'patternId' => $patternId,
+            'progress' => $progress,
+            'progress_rev' => $progressRev,
+            'placed' => $placed,
+            'set' => $setList,
+            'clear' => $clearList,
+            'clientId' => $clientId,
+            'actor' => ['name' => $actorName, 'color' => $actorColor, 'role' => $role],
+            'updated_at' => $now,
+        ]);
+
+        return [
+            'progress' => $progress,
+            'progress_rev' => $progressRev,
+            'placed' => $placed,
+            'set' => $setList,
+            'clear' => $clearList,
+            'updated_at' => $now,
+        ];
+    }
+
+    /* ---------------------------------------------------------------------
      * 一键填满（作弊补全）：把所有空格子一次性补上颜色
      * 像 Minecraft 开了作弊的存档：使用后 patterns.auto_filled 永久为 1，
      * 「纯手工成就」随之锁定（不可恢复）。填满结果照常写入 ops 历史与实时广播，
@@ -1063,10 +1233,18 @@ final class PatternService
                 }
             }
             $opsJson = json_encode($ops, JSON_UNESCAPED_UNICODE);
+            // 补全出来的格子直接算作已填色/已拼，画布上不再显示半透明引导层与色号
+            $bytes = self::progressBytes((string) ($fresh['progress'] ?? ''), $total);
+            foreach ($ops as $op) {
+                self::setProgressBit($bytes, (int) $op[0], true);
+            }
+            $progress = base64_encode($bytes);
+            $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
             Db::run(
                 'UPDATE patterns SET cells = ?, revision = ?, beads = ?, colors_count = ?, auto_filled = 1,
-                    auto_fill_at = CASE WHEN auto_filled = 1 THEN auto_fill_at ELSE ? END, updated_at = ? WHERE id = ?',
-                [$cellsJson, $newRevision, $beads, $colors, $now, $now, $patternId]
+                    auto_fill_at = CASE WHEN auto_filled = 1 THEN auto_fill_at ELSE ? END,
+                    progress = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
+                [$cellsJson, $newRevision, $beads, $colors, $now, $progress, $progressRev, $now, $patternId]
             );
             Db::run(
                 'INSERT INTO pattern_ops (pattern_id, revision, op_id, actor_id, actor_name, actor_color, client_id, ops_json, created_at)
@@ -1096,6 +1274,9 @@ final class PatternService
             'patternId' => $patternId,
             'revision' => $newRevision,
             'cells' => array_values($cells),
+            'progress' => $progress,
+            'progress_rev' => $progressRev,
+            'progress_placed' => self::countProgressBits($bytes, $total),
             'clientId' => $clientId,
             'auto_filled' => true,
             'auto_fill_at' => (int) $updated['auto_fill_at'],
@@ -1115,26 +1296,35 @@ final class PatternService
             'colors_count' => $colors,
             'auto_filled' => true,
             'auto_fill_at' => (int) $updated['auto_fill_at'],
+            'progress' => $progress,
+            'progress_rev' => $progressRev,
             'updated_at' => $now,
             'cells' => array_values($cells),
         ];
     }
 
-    public static function getOps(int $patternId, int $after, ?string $token = null, ?string $roomTicket = null): array
+    public static function getOps(int $patternId, int $after, ?string $token = null, ?string $roomTicket = null, int $afterProgress = -1): array
     {
         $access = self::access($patternId, $token, $roomTicket);
         $p = $access['pattern'];
         $current = (int) $p['revision'];
+        $progressRev = (int) ($p['progress_rev'] ?? 0);
         $flag = ['auto_filled' => (int) ($p['auto_filled'] ?? 0) === 1, 'auto_fill_at' => (int) ($p['auto_fill_at'] ?? 0)];
+        // 填色进度只携带给进度落后的客户端，避免每次轮询都重复传输整幅位图
+        $progress = ['progress_rev' => $progressRev];
+        if ($after <= 0 || $afterProgress !== $progressRev) {
+            $progress['progress'] = (string) ($p['progress'] ?? '');
+            $progress['progress_rev'] = $progressRev;
+        }
         if ($after <= 0) {
-            return ['revision' => $current, 'reset' => true, 'cells' => self::decodeCells((string) $p['cells']), 'ops' => []] + $flag;
+            return ['revision' => $current, 'reset' => true, 'cells' => self::decodeCells((string) $p['cells']), 'ops' => []] + $flag + $progress;
         }
         if ($after >= $current) {
-            return ['revision' => $current, 'reset' => false, 'ops' => []] + $flag;
+            return ['revision' => $current, 'reset' => false, 'ops' => []] + $flag + $progress;
         }
         $rows = Db::all('SELECT revision, op_id, client_id, ops_json, actor_name, actor_color FROM pattern_ops WHERE pattern_id = ? AND revision > ? ORDER BY revision ASC LIMIT 500', [$patternId, $after]);
         if (!$rows || (int) $rows[0]['revision'] !== $after + 1) {
-            return ['revision' => $current, 'reset' => true, 'cells' => self::decodeCells((string) $p['cells']), 'ops' => []] + $flag;
+            return ['revision' => $current, 'reset' => true, 'cells' => self::decodeCells((string) $p['cells']), 'ops' => []] + $flag + $progress;
         }
         $ops = [];
         foreach ($rows as $row) {
@@ -1147,7 +1337,7 @@ final class PatternService
                 'actor' => ['name' => $row['actor_name'], 'color' => $row['actor_color']],
             ];
         }
-        return ['revision' => $current, 'reset' => false, 'ops' => $ops] + $flag;
+        return ['revision' => $current, 'reset' => false, 'ops' => $ops] + $flag + $progress;
     }
 
     /* ---------------------------------------------------------------------

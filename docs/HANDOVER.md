@@ -1,8 +1,8 @@
 # 豆纸铺 · 交接文档（HANDOVER）
 
 > 交接对象：后续维护者 / 运维。原理细节见 `docs/TECHNICAL.md`，本文聚焦「现在是什么状态、怎么用、坏了怎么修、还有哪些坑」。
-> 最近更新：第九轮修订（2026-12-20 16:05）：按「云拼豆为主」——画室去掉色号图纸视图与画布色号，始终渲染立体拼豆效果（三档分级 + 近景离屏精灵缓存）；色号图纸改为「导出 PNG」里的独立打印版式（默认导出豆子效果）。此前：第八轮色号图纸视图 + 导出双版式、第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）、GitHub 公开仓库与 `mobile/` Expo 安卓 App。
-> 服务状态：正式 8188 / 8081 已于 2026-12-20 15:48 由项目主用 `start.bat` 启动，目前正在运行（Web PID 29992、实时协作 PID 20816，`/api/health` 正常）；本轮测试仅在隔离副本 `storage/tmp-e2e` 进行并已清理。
+> 最近更新：第十轮修订（2026-12-20 晚）：云拼豆「填色本」式填色——整张图初始为**半透明图纸**、每格底部印色号，挑色号涂上去该格变成实心立体豆子且色号消失；画布 4 个可切换显示开关（图纸 / 色号 / 网格 / 预览成品，本机记忆）；色板与「本图用色」清单支持搜索。此前：第九轮（画室去掉色号图纸视图、只画立体豆子；色号图纸改为导出 PNG 版式）、第八轮色号图纸视图 + 导出双版式、第七轮（存储目录命名与访问隔离 / 全站过渡动画 / 全息 3D 闪卡）、GitHub 公开仓库与 `mobile/` Expo 安卓 App。
+> 服务状态：正式 8188 / 8081 已于 2026-12-20 15:48 由项目主用 `start.bat` 启动，目前正在运行（Web PID 29992、实时协作 PID 20816，`/api/health` 正常）；第十轮测试仅在隔离副本 `storage/tmp-e2e` 进行并已清理，正式库仅由 `Db::migrate()` 自动新增了 `patterns.progress` / `progress_rev` 两空列。
 
 ---
 
@@ -14,12 +14,22 @@
 | 正式实时协作 | `ws://127.0.0.1:8081/ws`（`bin/collab-server.php`）；**运行中**（PID 20816） |
 | 数据目录 | `D:\Pdou\storage`（`pindou.sqlite`、`secret.key`、`installed.lock`、`users\{用户名}_{id}_{注册时间}\...`、`logs\`、`sessions\`、`tmp\`） |
 | 是否已安装 | 是（`installed.lock` 存在；`/api/config` 返回 `installed:true`） |
-| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；项目主 15:48 起有新增图纸（如 `pattern 31` 等，以库为准）；`storage/users/` 5 个命名目录（`demo_1_20261119-151539` 等）。第九轮测试只用只读拷贝，未写入正式库 |
+| 正式库内容 | `users` 5 个：`demo`(admin) + `xiaoman`/`ali`/`lulu`（演示账号）+ `rain`（**项目主亲自在正式站点体验时注册的账号**，含其图纸、与 demo 的好友关系/私聊/房间密码测试数据，**不要当测试垃圾删除**）；项目主 15:48 起有新增图纸（如 `pattern 31` 等，以库为准）；`storage/users/` 5 个命名目录（`demo_1_20261119-151539` 等）。第十轮起 `patterns` 已自动迁移出 `progress`（空串=整张待填）/ `progress_rev`（0）两列，正式库 19 张图纸进度均未被测试写入 |
 | 临时测试产物 | 已清理：隔离 Web（8198）、静态预览（8197）、无头 Chrome（9334）、`storage/tmp-e2e`、`public/__bead_check.html`、`public/__export_check.html`、`.cache/chrome-*` 与脚本已删除；`storage/tmp` 为空。隔离端口已确认关闭；正式 8188/8081 运行中 |
 | 语法检查 | 全量 `php -l` 26 个 PHP 文件通过；`node --check` 17 个 JS 模块通过；安卓 App `expo export --platform android` / `expo prebuild` / `expo-doctor 20/20` 通过 |
 | 公开仓库 | <https://github.com/dawgnation1986/pindou>（`main` 分支；`storage/`、`mobile/node_modules/`、`mobile/android/`、`.cache/`、`.workbuddy/` 等已忽略） |
 | 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat` |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
+
+**第十轮修订摘要（2026-12-20 晚，云拼豆填色）**
+
+1. **半透明图纸 + 底部色号 → 填完变豆子**：`patterns` 新增 `progress`（base64 位图，每格 1 bit，`1`=已填/已拼成豆子、`0`=待填）与 `progress_rev`（进度版本号，与 `revision` 解耦，避免触发封面重生成与 ops 滚动）；`progress=''` 视为全 0，即打开就是整张待填图纸。`pixel.js` 新增 `drawGuideCell()`（`GUIDE_ALPHA=0.34` 半透明基色铺格透出纸底 `#F9F2E6`、`cell>=7` 加淡内描边、`cell>=9` 且字号 `>=5.9px` 用 `codeInkFor(mixHex(base,'#F9F2E6',0.34))` 自适应深浅在格底印色号）；`editor.js` 每格：`placed[i]` 或开启「预览成品」→ `drawPatternCell` 实心豆子，否则按「图纸」开关画 `drawGuideCell`（色号是否显示另受「色号」开关控制）。
+2. **后端进度接口**：`PatternService::applyProgress($id,$input)`（`set[]`/`clear[]` 各 ≤6000、越界忽略、同一索引 clear 后写覆盖 set；权限/封禁/冻结与 `applyOps` 一致；`BEGIN IMMEDIATE` 事务置/清位后 `progress_rev+1`，广播 `Realtime::publish('pattern:'.$id, ['type'=>'progress', …])` 带完整 `progress` 位图、`progress_rev`、`placed` 计数、`set`/`clear`、`actor`）；新增 `POST /api/patterns/{id}/progress`（访客凭邀请令牌可用）；`detail()` 输出 `progress/progress_rev`；`getOps($id,$after,$token,$afterProgress)` 新增 `after_progress`，仅当 `$after<=0 || $afterProgress !== $progressRev` 时回传位图；`autoFill()` 事务内同步置进度位（撤销一键填满只还原格子，不清作弊标记的规则不变）。顶点位图约 2–6KB（48×48=288 字节、100×100=1,250 字节 base64 后约 1.7KB）。
+3. **画室填色交互 / 撤销 / 保存**：`editor.js` 状态 `placed`（`decodeProgressBits(p.progress||'', total)`）+ `progressRev`；`paintAt` 画笔在 `!placed[idx]` 时置 `placed[idx]=1` 并记 `pendingMarks`（`cells[idx]` 若变色同时记 op），橡皮/右键若 `placed[idx]` 先「取下」记 mark，否则才擦设计色；`doFill` 同色补齐/换色都带 `marks`；`stroke={ops,marks}`、撤销栈记录 `{ops,marks}`，`revertRecord`/`reapplyRecord`/`renderSteps` 同步回滚重放 `placed` 与 `pendingMarks`；`flush()` 先分批 POST `/ops` 再分批 POST `/progress`，`flushBeacon()` 同步；接收 `progress` 广播更新 `applyProgressBits`，`reset` 带 `meta.progress` 时同步，`collab.js` 的 WS `joined` 后 `syncProgressOnce()`、轮询 `pollOnce()` 带 `after_progress` 降级；`applyProgressMessage` 对他人改动画活动条（「某某 填上了 N 格豆子 / 取下了 N 颗豆子」）。
+4. **4 个可切换开关**：画布左上 `.ed-view-toggles`（`图纸` / `色号` / `网格` / `预览成品`），`localStorage['pindou_editor_view_v2']` 本机记忆（不同步房间）；「预览成品」打开时整张按豆子渲染并忽略图纸/色号；「图纸」关=待填格留空只显示网格定位点；「色号」关=底部色号不印；「网格」关=不画细格线/29 格虚线（外框保留）。
+5. **色板与用色面板搜索**：色板 `.ed-palette-search`（`data-palette-search` / `data-palette-clear`）实时按 `色号 / 色名 / 色系 / HEX` 多词过滤（空格分词语义为 AND），`Enter` 选中首个、`Esc` 清空，`.ed-palette-meta` 显示命中数/总数；「本图用色」新增 `data-usage-search` 与清空按钮，逐色显示「还差 N 颗」或 `✓ 已填完`（`.usage-row.is-done`），汇总「已填 X / Y 格 · N 色」。顶栏新增进度胶囊 `.ed-progress`（`已填 X / Y` + 进度条），`updateHoverInfo()` 对已填格显示「已拼好」、待填显示「待填色」、预览显示「成品预览」。
+6. **样式**：`enhance.css` 末尾第十轮段（`.ed-progress`、`.ed-view-toggles`、`.ed-search-clear`（`[hidden]` 必须 `display:none`）、`.ed-palette-meta`、`.usage-row.is-done`、`<=720px` 开关组缩小）。
+7. **验证与收尾**：只读拷贝正式库到 `storage/tmp-e2e`，隔离 Web 8198 / WS 8098 / 无头 Chrome CDP 9334 烟测 **32/32 通过**（默认开关、进度胶囊 3/2,304、悬停状态、半透明图纸采样 1,031 色、色板搜「云朵白」23 色与 `G16` 回车选中、用色搜「云朵白」H13/H6/H12、点填 (5,0) 落库位=1 且 rev 2、撤销/重做/右键取下保留设计色、开关本机记忆、成品预览 8,626 色、放大 330% 底色号 1,808 色、远端 API 标记经 WS 广播「已填 4」、刷新保持），页面 0 报错；交互脚本拖动 3 格 / 同色油漆桶 69→72 / 异色油漆桶 75、接口访客令牌 POST `/progress`、`after_progress` 条件回传、`auto-fill nearest` 位图 44 位与 `progress_rev 1` 均通过；截图走查 100% 半透明图纸、330% 格底色号 + 实心豆对比、预览成品、活动条正常。测试脚本/截图/`tmp-e2e`/Chrome profile 已清理，隔离进程已按 PID 停止，正式 8188/8081 全程运行、正式库未被写入测试数据。
 
 **第九轮修订摘要（2026-12-20，云拼豆主视觉）**
 
@@ -222,6 +232,12 @@ D:\Pdou\stop.bat
 18. **局域网暴露面**：`bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 会把 8188/8081 监听到 `0.0.0.0`（供同 Wi-Fi 手机访问），同一局域网内任何设备都能访问站点与实时服务，且无 HTTPS；公共 Wi-Fi 下不要使用，用完改回 `start.bat` / `bin\start-*.bat`（仅 127.0.0.1）。Windows 防火墙首次会弹窗要求放行。
 19. **立体拼豆的渲染开销与精灵缓存**：`pixel.js` 画豆子按格宽三档——`< 6.5px` 纯圆点、`6.5–11px` 轻量圆豆（阴影 + 高光 + 孔）、`≥ 11px` 精细立体豆（径向渐变豆身 + 柔光高光 + 孔壁/孔环受光），近景按 `${base}|${rim}|${q}`（`q` 量化到 0.5px）缓存到离屏 canvas `BEAD_SPRITES`，上限 `BEAD_SPRITE_LIMIT = 2400` 个，超出即 `clear()` 重建（换样式/换色/再缩放时会重新生成）。低端机超大面积画布高倍放大首次绘制可能有一两帧卡顿；若以后要优化，可调大上限或改为 LRU 淘汰。`flat` 样式（像素方格）现在就是普通豆子样式，不再与色号图纸联动；画布初始缩放固定 100%（不再自动放大到 22px 格宽）。
 
+20. **进度位图与图纸色解耦**：`patterns.progress` 只记「这一格是否已填成豆子」，不存颜色；已填格继续改色/擦色走 `cells` 的 op（橡皮/右键点已填格是「先取下豆子」记 mark，颜色保留，再点一次才擦设计色）。跨图纸复制/复刻/fork 默认不带进度（新图纸打开仍是整张图纸）；`reset`（一键填满）会写进度位，撤销只还原格子与进度，**不会**清除 `auto_filled` 作弊标记。`progress` 与 `progress_rev` 均为 `Db::migrate()` 自动补列，老图 `progress=''` 即全待填。
+21. **进度写入是幂等位操作**：`/progress` 的 `set`/`clear` 是「把位设为 1/0」而非增量，重复提交/乱序到达都不会破坏最终状态（与 op_id 去重无关）；单批 ≤6000 格，大图整图填色由前端分批（`flush()` 的 BATCH）。`getOps` 仅在 `after_progress !== progress_rev` 时回传整张位图（约 2–6KB），协作轮询每 1.4s 会带 `after_progress`，未变化时不传位图。
+22. **色号显示阈值与半透明可读性**：`drawGuideCell` 在 `cell >= 9` 且计算字号 `>= 5.9px` 才画色号（约 20px 格宽以下自动省略，仅留半透明色块）；100% 缩放下 48×48 图纸色号偏细淡属预期，**放大到约 150%+ 或开「预览成品」对照**最清楚。`GUIDE_ALPHA=0.34` 是折中值（透出纸底又能分辨尚未填的半透明色）；若后续觉得太淡/太浓改这一个常量即可（`codeInkFor` 会按混色后底色自适应深浅）。小格（宽<~14px）仍靠色块与悬停条读色号。
+23. **显示开关是本机偏好**：`pindou_editor_view_v2`（`{guide,codes,grid,preview}` 默认 `true,true,true,false`）存在浏览器 `localStorage`，不随账号同步、不进房间广播；换设备/清站点数据会恢复默认。「图纸 / 色号 / 网格」只在非预览态生效；打开「预览成品」不改任何数据，只是整张按最终豆子渲染。
+24. **「本图用色」与色板搜索为前端过滤**：色板 272 色一次性在内存（`state.palette`），搜索是对 `code / name / series_name / series / hex` 的大写子串 AND 匹配，不增加请求；用色清单搜索同理只过滤当前图纸已用颜色。用色清单的「还差 N 颗」按 `placed && cells>=0` 逐格统计（`recountPlaced()` 在每次改动/接收广播后重算），大图改动频繁时是 O(格数) 遍历，万格级无感。
+
 ---
 
 ## 7. 二次开发指引
@@ -267,6 +283,7 @@ D:\Pdou\stop.bat
 ## 8. 交接检查表
 
 - [x] 正式服务 8188（127.0.0.1，PID 29992）与实时协作 8081（127.0.0.1，PID 20816）当前运行中，`/api/health` 返回 `{"ok":true,"service":"豆纸铺"}`；此前第九轮测试中误停过一次，已用 `bin\start-web.bat` / `bin\start-collab.bat` 重启并核对。重新启动请运行 `D:\Pdou\start.bat`，数据与代码完好。
+- [x] 第十轮验证在隔离实例（8198 / 8098 / 无头 Chrome CDP 9334）+ 只读拷贝的正式库 `storage/tmp-e2e` 完成：主脚本 32/32 通过（4 开关默认态、进度胶囊 3/2,304、半透明图纸/成品预览/放大 330% 采样色数、色板搜「云朵白」→23 色与 `G16` 回车选中、用色搜「云朵白」→H13/H6/H12、点填 (5,0) → 4 且服务端位=1 / rev 2、撤销 3 → 重做 4、右键取下后颜色保留、开关本机记忆、远端 API 标记经 WS 广播「已填 4」、刷新后进度与偏好保持、0 报错）；交互脚本（拖动 3 格、同色油漆桶 69→72、异色油漆桶 75）；接口（访客令牌 POST `/progress`、`after_progress` 条件回传、`auto-fill nearest` 位图 44 位 / `progress_rev 1`）；截图走查 100% / 330% / 预览成品 / 活动条；临时脚本、截图、`tmp-e2e`、Chrome profile 与隔离进程已清理，隔离端口已关闭，正式 8188/8081 全程运行、正式库仅自动迁移两空列未被写入测试数据。
 - [x] 第九轮验证在隔离实例（8198 / 无头 Chrome CDP 9334）+ 只读拷贝的正式库 `storage/tmp-e2e` 完成：`/studio/1`（48×48）无任何视图切换按钮与画布色号、初始缩放 100%、画布采样 6,391 色、放大到 402% 后 5,577 色、悬停提示「第 24 行 · 第 25 列 · G16 焦糖棕」、橡皮点击后步骤徽标 1 / 「已保存」/ `/ops` revision 1→2、页面 0 报错；静态度图走查近景/中景/极小格、色号图纸、`flat` 像素方格均正常；导出回归 5 组文件名正确（豆子效果 / 色号图纸 / 关色号 / 2× 纯豆子效果 / flat 样式）；临时脚本、截图、`tmp-e2e` 与隔离进程均已清理、隔离端口已关闭，正式库未被写入。
 - [x] 第七、八轮验证全部在隔离实例（8198 / 8098）+ 无头 Chrome（CDP）完成，各 48/48 通过；控制台 0 报错；脚本（`t7.mjs`、`t8.mjs`）、隔离库 `storage/tmp-e2e`、`storage/tmp-chrome`、`storage/tmp/*` 已清理，隔离端口与 Chrome 进程已关闭；正式库与正式服务未受测试污染。全量语法检查通过（26 PHP + 17 JS，本轮改动的 `pixel.js` / `editor.js` 已 `node --check`）。
 - [x] 全量语法检查通过（26 PHP + 17 JS）；安卓 App `expo export --platform android`（638 模块）、`expo prebuild --platform android`（Manifest 含 `usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页 `#FFF9EF`）、`expo-doctor` 20/20 通过，验证用 `mobile/android` 与 `mobile/dist` 已删除。
