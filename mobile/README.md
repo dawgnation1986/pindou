@@ -90,11 +90,15 @@ cd android && ./gradlew assembleRelease
 `cloudflared` 创建 quick tunnel 的接口偶尔会返回 `429 Too Many Requests` / `error code: 1015`（共享出口 IP 限流），等几分钟再试即可；急着测试时可以临时用 SSH 隧道（本机有 OpenSSH 客户端）：
 
 ```bash
+# 当前可用：localhost.run（都经 127.0.0.1:8190 单端口代理）
+ssh -R 80:127.0.0.1:8190 nokey@localhost.run
+# 输出类似：https://9e7e50d34e441d.app.lhr.life tunneled with tls termination
+
+# Serveo 也可，但匿名隧道只活 10 分钟（会提示 anonymous tunnels last 10 minutes）
 ssh -R 80:127.0.0.1:8190 serveo.net
-# 输出 Forwarding HTTP traffic from https://xxxx.serveousercontent.com
 ```
 
-把它打印的 `https://…serveousercontent.com` 填进 App 地址页即可（同样支持 `wss://域名/ws` 实时协作）；`Ctrl+C` 关闭，地址每次重连都会变。`start-tunnel.bat` 里的 cloudflared 已加 `--protocol http2 --edge-ip-version 4`，避免部分网络封 QUIC/UDP 导致隧道连上又掉线。
+把它打印的 `https://…` 填进 App 地址页即可（支持 `wss://域名/ws` 实时协作）；`Ctrl+C` 关闭，地址每次重连都会变。localhost.run 免费档有约 0.8 秒延迟且域名会轮换。`tunnel-proxy.mjs` 会对非本机 Host 强制补 `X-Forwarded-Proto: https`（localhost.run 不传这个头，不补的话 `/api/config` 会返回 `ws://域名:8081/ws`）。`start-tunnel.bat` 里的 cloudflared 已加 `--protocol http2 --edge-ip-version 4`，避免部分网络封 QUIC/UDP 导致隧道连上又掉线。
 
 ## 真机安装前须知（GitHub Actions 产物）
 

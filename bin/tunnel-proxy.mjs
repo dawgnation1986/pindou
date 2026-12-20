@@ -28,6 +28,12 @@ const server = http.createServer((req, res) => {
   const remote = req.socket.remoteAddress || '';
   headers['x-forwarded-for'] = headers['x-forwarded-for'] ? `${headers['x-forwarded-for']}, ${remote}` : remote;
   if (remote) headers['x-real-ip'] = remote;
+  // 经隧道域名访问时对外一定是 HTTPS：部分隧道（如 localhost.run）不传或传错
+  // X-Forwarded-Proto，这里统一补齐，后端才会返回同源 wss://域名/ws 且 Cookie 带 Secure。
+  // 直接用 http://127.0.0.1:8190 本机访问时不改，避免影响本地调试。
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(String(headers.host || ''))) {
+    headers['x-forwarded-proto'] = 'https';
+  }
   const proxyReq = http.request(
     { host: WEB_HOST, port: WEB_PORT, method: req.method, path: req.url, headers },
     (proxyRes) => {
