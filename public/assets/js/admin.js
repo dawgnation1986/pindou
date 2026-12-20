@@ -903,7 +903,7 @@ export async function renderAdmin(root, ctx, query) {
                 <td><div class="adm-row-actions">
                   ${pub ? `<a class="icon-btn sm" href="/pattern/${it.id}" data-link title="在广场查看" aria-label="在广场查看《${esc(it.title)}》">${icon('eye')}</a>` : ''}
                   <button class="btn btn-paper btn-sm" type="button" data-pattern-toggle="${it.id}">${pub ? `${icon('lock')} 设为私密` : `${icon('globe')} 公开到广场`}</button>
-                  <button class="btn btn-paper btn-sm" type="button" data-pattern-cheat="${it.id}" title="${cheat ? '撤销作弊补全标记：恢复这张图纸的纯手工成就判定' : '添加作弊补全状态：等同于用过「一键填满」，纯手工成就锁定'}">${cheat ? `${icon('refresh')} 撤销作弊` : `${icon('alert')} 标记作弊`}</button>
+                  <button class="btn btn-paper btn-sm" type="button" data-pattern-cheat="${it.id}" title="${cheat ? '撤销作弊补全标记：恢复这张图纸的纯手工成就判定' : '添加作弊补全状态：等同于用过「一键完成」，纯手工成就锁定'}">${cheat ? `${icon('refresh')} 撤销作弊` : `${icon('alert')} 标记作弊`}</button>
                   <button class="icon-btn sm danger" type="button" data-pattern-del="${it.id}" title="删除图纸" aria-label="删除图纸《${esc(it.title)}》">${icon('trash')}</button>
                 </div></td>
               </tr>`;
@@ -966,7 +966,7 @@ export async function renderAdmin(root, ctx, query) {
     const ok = await confirmDialog({
       title: next ? `把《${item.title}》标记为作弊补全？` : `撤销《${item.title}》的作弊补全标记？`,
       message: next
-        ? '标记后这张图纸等同于用过「一键填满」：画室里会显示「作弊补全 · 成就已锁定」，纯手工成就锁定，之后继续手绘、撤销也不会恢复（管理员可随时在这里撤销）。只改标记，不会改动已填的格子。'
+        ? '标记后这张图纸等同于用过「一键完成」：画室里会显示「作弊补全 · 成就已锁定」，纯手工成就锁定，之后继续手绘、撤销也不会恢复（管理员可随时在这里撤销）。只改标记，不会改动已填的格子。'
         : '撤销后这张图纸不再算作弊补全：画室的作弊提示消失，恢复纯手工成就判定（已填的格子与进度不会被改动）。',
       confirmText: next ? '确认标记' : '确认撤销',
       cancelText: '取消',

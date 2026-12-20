@@ -245,7 +245,7 @@ SQL);
         self::ensureColumn($pdo, 'patterns', 'collab_frozen', 'INTEGER NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'patterns', 'owner_away', 'INTEGER NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'patterns', 'owner_away_at', 'INTEGER NOT NULL DEFAULT 0');
-        // 一键填满（作弊补全）：一旦启用永久标记，纯手工成就随之锁定
+        // 一键完成（作弊补全）：一旦启用永久标记，纯手工成就随之锁定
         self::ensureColumn($pdo, 'patterns', 'auto_filled', 'INTEGER NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'patterns', 'auto_fill_at', 'INTEGER NOT NULL DEFAULT 0');
         // 云拼豆填色进度：base64 位图（每格 1 bit，1=已填/已拼，0=仍显示图纸引导层）

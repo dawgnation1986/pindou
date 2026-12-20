@@ -296,7 +296,7 @@ export async function renderPatternView(root, ctx, id, query) {
         <h1 class="pattern-title">${esc(p.title)}</h1>
         ${
           p.auto_filled
-            ? `<div class="cheat-stamp is-cheat" title="这张图纸使用过「一键填满」，纯手工成就已锁定">${icon('alert')}<div><b>作弊补全 · 成就已锁定</b><span>用过「一键填满」补全空格，不算纯手工作品</span></div></div>`
+            ? `<div class="cheat-stamp is-cheat" title="这张图纸使用过「一键完成」，纯手工成就已锁定">${icon('alert')}<div><b>作弊补全 · 成就已锁定</b><span>用过「一键完成」按图纸补全，不算纯手工作品</span></div></div>`
             : `<div class="cheat-stamp is-clean" title="这张图纸是一颗一颗手工画出来的">${icon('check')}<div><b>纯手工制作</b><span>一颗一颗画出来的，纯手工成就已达成</span></div></div>`
         }
         <p class="pattern-desc">${esc(p.description || '主人还没有写下介绍，但图纸本身已经足够可爱了。')}</p>

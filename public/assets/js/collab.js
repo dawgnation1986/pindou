@@ -142,7 +142,7 @@ export class Collab {
         this.handlers.onMeta?.(msg);
         break;
       case 'reset':
-        // 整幅刷新（如一键填满）：先替换画面，再把附带的作弊补全标记等元信息交给页面
+        // 整幅刷新（如一键完成 / 重置）：先替换画面，再把附带的作弊补全标记等元信息交给页面
         this.handlers.onReset?.(msg.cells || [], msg.revision, msg);
         this.handlers.onMeta?.(msg);
         break;

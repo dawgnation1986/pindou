@@ -355,7 +355,7 @@ export async function renderStudio(root, ctx) {
             <div class="sc-badges">
               <span class="badge ${isPublic ? 'is-public' : 'is-private'}">${icon(isPublic ? 'globe' : 'lock')} ${isPublic ? '已发布' : '私密'}</span>
               ${collabBadge(p)}
-              ${p.auto_filled ? `<span class="badge is-cheat" title="这张图纸使用过一键填满，已标记为作弊补全，纯手工成就已锁定">${icon('alert')} 作弊补全</span>` : ''}
+              ${p.auto_filled ? `<span class="badge is-cheat" title="这张图纸使用过「一键完成」，已标记为作弊补全，纯手工成就已锁定">${icon('alert')} 作弊补全</span>` : ''}
             </div>
           </div>
           <div class="sc-body">

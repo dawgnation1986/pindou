@@ -299,15 +299,17 @@ D:\Pdou
   5. 提交事务后重生成封面 `CoverService::generate()`，再 `Realtime::publish('pattern:'.$id, {type:'op', revision, opId, clientId, ops, actor, beads, colors_count, updated_at})`；
   6. 返回 `{revision, beads, colors_count, updated_at}`。
 - **`getOps($id, $after)`**：`after=0` 返回全量 cells（`reset:true`）；`after >= revision` 返回空；否则取 `revision > after` 的 ops，如果首条不是 `after+1`（说明已被 500 条截断）则返回 `reset:true` 全量 cells，保证客户端最终一致。**第六轮：三个 return 分支都附带 `auto_filled(bool)` 与 `auto_fill_at(int)`**，让轮询降级的客户端也能感知作弊补全标记。
-- **一键填满（`POST /api/patterns/{id}/auto-fill` → `PatternService::autoFill($patternId, $input)`，第六轮）**：
+- **一键完成（`POST /api/patterns/{id}/auto-fill` → `PatternService::autoFill($patternId, $input)`；原名「一键填满」，第十三轮改为按图纸补全）**：
   - 权限与限流：`access()` 必须 `can_edit`；非主人先查 `RoomService::isBanned()` → 403 `kicked`，冻结期非主人 → 403 `frozen`；与 ops 共用 `RateLimiter::hit('ops:'.$ip, 600, 60)`。
-  - 入参：`mode` 默认 `color`（仅 `'nearest'` 走就近扩散）；`mode=color` 时 `color` 必须是 `Palette::validIndex()` 合法索引，否则 400「先选一个要用来填满的豆子颜色」；`client_id` 清洗为字母数字下划线短横；主人取登录用户昵称与头像色，访客取 `actor_name/actor_color/guest_id`。
-  - 事务（`BEGIN IMMEDIATE`）：读最新 `cells`，统计所有 `<0` 的空格 `$blanks`；没有空格 → 422 `{code:'already_full'}`。
-    - `mode=color`：所有空格赋值为 `color`，`filled = count($blanks)`。
-    - `mode=nearest`：**多源 BFS**——先把全部已有颜色的格子入队，依次出队并向上下左右四邻扩散，仅填入仍为空的邻居（`cells[n] = cells[i]` 并继续入队），已被其他颜色占据的格子不覆盖；等价于每个空格取距离最近的已有豆子颜色（同距离按入队顺序）。若队列跑完 `filled === 0`（全空画布）→ 422 `{code:'empty_canvas'}`。
-  - 落库：重算 `beads/colors_count`，`revision+1`，`UPDATE patterns SET ..., auto_filled = 1, auto_fill_at = CASE WHEN auto_filled = 1 THEN auto_fill_at ELSE ? END, updated_at = ?`（首次启用时写入当前时间，之后保留首次）；写入一条 `pattern_ops`（`ops = [[i, filledColor], ...]` 仅包含本次填入的空格，`op_id` 随机）并裁剪超过 `OPS_KEEP=500` 的旧 op；提交事务。
-  - 提交后：`CoverService::generate($updated)` 重生成封面；**首次**由未作弊变为作弊（`$wasAutoFilled === false`）时 `pushSystemMessage()` 写入系统聊天「{昵称} 用「一键填满」补全了 N 格，这张图纸被标记为作弊补全（纯手工成就已锁定）」；通过 `Realtime::publish('pattern:'.$id, [...])` 广播 `{type:'reset', revision, cells(全量), clientId, auto_filled:true, auto_fill_at, filled, beads, colors_count, updated_at, actor:{name,color,role}}`。
-  - 返回 `{filled, mode, color|null, revision, beads, colors_count, auto_filled:true, auto_fill_at, updated_at, cells(全量)}`。
+  - 入参：不再需要 `mode` / `color`；只读 `client_id`（清洗为字母数字下划线短横），主人取登录用户昵称与头像色，访客取 `actor_name/actor_color/guest_id`。
+  - 事务（`BEGIN IMMEDIATE`）：读最新 `cells`、`progress` 位图与 `bead_colors` 覆盖表；逐格统计图纸上有设计色（`cells[i] >= 0`）的格数 `$designCount`，其中进度位为 0 的加入 `$todo`。
+    - `$designCount === 0`（空白画布）→ 422 `{code:'no_design'}`「空白画布没有图纸色块，没法一键完成；先画点东西或换一张有图纸的再试」。
+    - `$todo` 为空（已全部完成）→ 422 `{code:'already_done'}`「图纸已经按图纸全部完成了，没有还需要填的格子」。
+    - 其余：对 `$todo` 逐格 `setProgressBit($bytes, $i, true)` 并 `unset($overrides[$i])`（清掉压在这些格上的错色覆盖，补完即按图纸原本颜色显示成豆子）；**不改 `cells`**、不动已填格（包括放错颜色的豆子）、空白格不处理；`filled = count($todo)`。
+  - 落库：`revision+1`、`progress_rev+1`，`UPDATE patterns SET revision=?, auto_filled=1, auto_fill_at = CASE WHEN auto_filled=1 THEN auto_fill_at ELSE ? END, progress=?, bead_colors=?, progress_rev=?, updated_at=? WHERE id=?`（**不写 cells / beads / colors_count**）；插入一条 `pattern_ops` 占位行（`ops_json='[]'`，保持 revision 连续）并裁剪超过 `OPS_KEEP=500` 的旧 op；提交事务。
+  - 提交后：`CoverService::generate($updated)` 重生成封面；**首次**由未作弊变为作弊（`$wasAutoFilled === false`）时 `pushSystemMessage()` 写入系统聊天「{昵称} 用「一键完成」按图纸补全了 N 格，这张图纸被标记为作弊补全（纯手工成就已锁定）」；通过 `Realtime::publish('pattern:'.$id, [...])` 广播 `{type:'reset', revision, cells(全量), progress, progress_rev, progress_placed, bead_colors, clientId, auto_filled:true, auto_fill_at, filled, beads, colors_count, updated_at, actor:{name,color,role}}`。
+  - 返回 `{filled, mode:'pattern', revision, beads, colors_count, auto_filled:true, auto_fill_at, progress, progress_rev, bead_colors, updated_at, cells(全量)}`。
+
   - **继承**：`duplicate()` 与 `fork()` 在创建副本后调用 `inheritCheatFlag($source, $new)`，若源图 `auto_filled=1` 则把副本更新为 `auto_filled=1, auto_fill_at=源首次时间` 并写回返回数组；新 `create()` 不设置该字段（默认 0）。
   - 标记没有清除接口：`applyOps`、撤销、`updateMeta`、`publish`、`setCollab` 都不修改 `auto_filled`；`summary()/detail()` 输出 `auto_filled(bool)` 与 `auto_fill_at(int)` 供前端各页面展示。
 - **客户端应用远端 op**（`applyOpMessage`）：按 `opId` 去重，把 `ops` 写进 `cells` 并重绘、更新 stats；如果本地 `pending` 里还有同一格尚未保存，则以本地为准（避免自己刚涂的格子被别人的旧 op 覆盖）。
@@ -335,7 +337,7 @@ WebSocket 握手（`GET /ws`）后客户端发送：
 | `{type:'op', ...}` | 图纸操作（来自 `/publish`） |
 | `{type:'chat', message}` | 新聊天 / 系统消息 |
 | `{type:'meta', ...}` | 房间元信息（`collab_enabled`、`collab_frozen`、`title/cell_style`、`has_password`、`room_mute`、`room_kick`） |
-| `{type:'reset', ...}` | 一键填满后的全量画面重置（第六轮）：`{type:'reset', revision, cells, clientId, auto_filled:true, auto_fill_at, filled, beads, colors_count, updated_at, actor:{name,color,role}}`，由 `PatternService::autoFill()` 经 `Realtime::publish` 广播给房间里的所有客户端（含发起者） |
+| `{type:'reset', ...}` | 一键完成后的全量画面重置（第六轮起；第十三轮改为按图纸补全）：`{type:'reset', revision, cells, progress, progress_rev, progress_placed, bead_colors, clientId, auto_filled:true, auto_fill_at, filled, beads, colors_count, updated_at, actor:{name,color,role}}`，由 `PatternService::autoFill()` 经 `Realtime::publish` 广播给房间里的所有客户端（含发起者） |
 
 - `presenceList()` 每位成员输出：`cid, clientId, name, color, role, avatar_url, actor_key, muted, cursor`。
 - HTTP 进程 → 实时服务：`Realtime::publish($room, $event)` 直接 TCP 连 `ws_host:ws_port` 发 `POST /publish`，请求头带 `X-Pindou-Secret: hash_hmac('sha256','publish',App::secret())`；body `{room:'pattern:{id}', event}`。实时服务挂了 `publish` 静默返回 false，不影响 REST 成功。
@@ -344,7 +346,7 @@ WebSocket 握手（`GET /ws`）后客户端发送：
 ### 8.3 客户端 `collab.js`
 
 - `prepare()`：向 `/realtime-ticket` 发 `{client_id, guest_name, guest_id, actor_color, actor_avatar, token?, room_ticket?}`，把返回的 `name/color/role/avatar/actor_key/guest_id` 写回 `identity` 并回调 `onIdentity`。`actor_avatar` 只接受登录用户的 `/media/avatar/...` 路径，访客头像由 `PatternService::cleanAvatar()` 白名单过滤。
-- `connect()`：打开 WS，`onopen` 发 `join`；`onmessage` 分发到 `onPresence / onCursor / onOp / onMessage / onMeta`。**`reset` 消息（第六轮）同时触发 `onReset(msg.cells, msg.revision)` 与 `onMeta(msg)`**（`editor.js` 中 `onReset → applyReset()` 重绘全量画面，`onMeta → applyMeta()` 处理 `auto_filled/auto_fill_at/beads/colors_count/updated_at`，其他成员还会看到「XX 用『一键填满』…」的活动气泡与 toast；发起者自己通过 `clientId` 判断不重复提示）。
+- `connect()`：打开 WS，`onopen` 发 `join`；`onmessage` 分发到 `onPresence / onCursor / onOp / onMessage / onMeta`。**`reset` 消息（第六轮）同时触发 `onReset(msg.cells, msg.revision)` 与 `onMeta(msg)`**（`editor.js` 中 `onReset → applyReset()` 重绘全量画面并应用附带的 `progress / bead_colors`，`onMeta → applyMeta()` 处理 `auto_filled/auto_fill_at/beads/colors_count/updated_at`，其他成员还会看到「XX 用『一键完成』按图纸补全了 N 格…」的活动气泡与 toast；发起者自己通过 `clientId` 判断不重复提示）。
 - WS 不可用或断开：`enterPolling()` 立刻切到 1.4 秒轮询：`GET /patterns/{id}/ops?after=rev`（带 `token`、`room_ticket`）与 `GET /patterns/{id}/messages?after=lastMsgId`，把结果交给同一组回调；WS 恢复后 `startPolling` 停止。**第六轮：轮询拿到 `/ops` 后若带 `auto_filled/auto_fill_at`，先合成 `{type:'meta', auto_filled, auto_fill_at}` 交给 `onMeta`**，再处理 `reset` 或 `ops` 列表，因此实时服务离线时也能在客户端显示作弊补全徽标。
 - 票据失效（`ticket_invalid`）：自动 `prepare()` 换新票 → `scheduleReconnect(500)`。
 
@@ -361,7 +363,7 @@ WebSocket 握手（`GET /ws`）后客户端发送：
 - 注入令牌的途径：请求头 `X-Collab-Token` / body `token` / 查询参数 `token`；房间票据：`X-Room-Ticket` / body `room_ticket` / 查询 `room_ticket`。
 - 主人查看自己的图纸（`detail()`）若 `collab_frozen=1` 会自动解除冻结并推送 `{collab_frozen:false}` 与系统聊天消息——这就是「主人回来自动解冻」。
 - 视图访问（`role='viewer'`）会让 `views+1`；停用作者的作品一律拒绝。
-- 一键填满 `autoFill()` 复用 `access()` 的 `can_edit` 判定，并额外校验画室封禁（`kicked`）与冻结（`frozen`），权限矩阵与 `applyOps()` 完全一致：主人 / 持有效邀请的未封禁访客可填满，观众 / 私密非成员 / 冻结期访客 / 被封禁者均 403/不可用；前端按钮在只读态、图纸已满、或未进入可编辑状态时禁用。
+- 一键完成 `autoFill()` 复用 `access()` 的 `can_edit` 判定，并额外校验画室封禁（`kicked`）与冻结（`frozen`），权限矩阵与 `applyOps()` 完全一致：主人 / 持有效邀请的未封禁访客可用，观众 / 私密非成员 / 冻结期访客 / 被封禁者均 403。**前端按钮在不可用时不再 `disabled`**（避免吞掉点击）：只读、空白画布、已全部完成三种情况给按钮加 `.is-blocked`（变淡 + `cursor: not-allowed`）与 `aria-disabled="true"`，点击弹出 toast 说明具体原因，title 也写明原因。
 
 ### 8.5 失败分支与只读态（前端）
 
@@ -396,7 +398,7 @@ WebSocket 握手（`GET /ws`）后客户端发送：
 
 - 每个步骤行渲染在侧栏「步骤」页签：进行中的步骤只读显示 `seq / summary / 时间 / 格数`，每行带「删除此步」「撤到此处」按钮；已撤回区块（`.steps-section-redo`）每行带「恢复到此处」按钮。顶部还保留无快捷键的「撤回 / 重做」小按钮与计数徽标。
 - 每次撤销/重做/删除都会把改动写入 `pending` 并通过 `scheduleFlush()` 落库（仍走正常的 op 增量同步与封面重生成）。远端 op 不会进入本地 `undoStack`（`applyOpMessage` 直接改 `cells`），避免多人协作时撤销到别人的操作；`afterLocalChange` 只由本地绘制/填充/擦除/步骤面板触发。
-- **一键填满作为一步撤销（第六轮）**：`autoFill` 成功后 `applyAutoFillResult(res, before, self)` 用请求前快照 `before` 与填满后的 `cells` 逐格比较，生成一条 `{seq, at, ops:[[i,before,after],...], summary:'一键填满 · 补全 N 格（作弊补全）'}` 压入 `undoStack` 并清空 `redoStack`（同时 `pending.clear()`、`saveState='saved'`）。之后点「撤回 / 删除此步」只把填过的格子还原（走正常 ops 增量，超过 6000 格由 `flush()` 分批提交），**不会清除 `pattern.auto_filled`**；重做则重新填满。步骤面板摘要与格数正常显示，撤销大图填满（如 8,400 格）会被拆成 6,000 + 2,400 两批保存。
+- **一键完成作为一步撤销（第六轮起；第十三轮改为按图纸补全）**：`autoFill` 成功后 `applyAutoFillResult(res, before, self)` 用请求前快照 `before`（`cells / placed / beadColors`）与服务端返回结果逐格比较，生成一条 `{seq, at, ops（设计色变化，按图纸补全时为空）, marks:[[i,wasPlaced,nowPlaced],...], tints:[[i,wasTint,nowTint],...], summary:'一键完成 · 按图纸补全 N 格（作弊补全）'}` 压入 `undoStack` 并清空 `redoStack`（同时 `pending.clear()`、`saveState='saved'`）。之后点「撤回 / 删除此步」把补上的格子清回未填并恢复错色覆盖（走 `POST /progress` 的 `marks` / `tints` 增量，超过 6000 格由 `flush()` 分批提交），**不会清除 `pattern.auto_filled`**；重做则重新按图纸补全。步骤面板摘要与格数正常显示。
 
 ---
 
@@ -513,7 +515,7 @@ WebSocket 握手（`GET /ws`）后客户端发送：
 - **toast**：`ui.js` 的 `toast()` 按 `type|text` 去重（重复时重置倒计时并重播入场动画），最多同时保留 3 条，避免连续调用堆叠遮挡。
 - **豆仓协作徽标（第五轮）**：`enhance.css` 末尾新增 `.badge.is-collab.is-live { background: var(--mint-1); border-color: #4d7a50 }` 与 `::before` 绿色圆点 + `@keyframes pdLivePulse 1.8s` 脉冲；`.badge.is-collab.is-frozen { background:#dfeaf3; border-color:#43647a; border-style:dashed; color:#2c4659 }`；`@media (prefers-reduced-motion: reduce)` 关闭脉冲动画。文案与图标由 `studio.js` 的 `collabBadge()` 输出。
 
-### 12.2 一键填满与拼豆闪卡（第六轮）
+### 12.2 一键填满与拼豆闪卡（第六轮；其中「一键填满」已于第十三轮改名「一键完成」并改为按图纸补全，见 21.6）
 
 - **画室入口（`editor.js`）**：顶栏 `.ed-subline` 新增 `<button class="ed-cheat-chip" data-cheat-chip hidden>作弊补全 · 成就已锁定</button>`；顶栏右侧在导出前新增 `[data-auto-fill]`「一键填满」按钮（`syncAutoFillBtn()` 在只读、图纸已满、未进入可编辑时禁用，用过之后加 `.is-cheat` 虚线样式）；导出菜单 `[data-export-menu]` 顶部新增 `[data-export-flashcard]`「导出拼豆闪卡…」。
 - **一键填满弹窗 `openAutoFillDialog()`**（`.modal-card.modal-autofill`，复用 `.export-dialog / .export-options / .export-opt` 结构）：
@@ -626,7 +628,7 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - **账号封禁**：`users.status='banned'` + `banned_until/ban_reason`；封禁即清空会话；`Auth::current()` / `login()` 在读取时判定到期自动解封（`Auth::releaseExpiredBans`）；管理员不可封禁自己，至少保留一位管理员。
 - **画室成员封禁**：`room_controls.banned_until`（0 未封、-1 永久、>0 到期）；`ops`、聊天、`realtime-ticket` 三处都校验 `RoomService::isBanned()`；解封后 `meta.room_unban` 让被解除者恢复编辑。
 - 令牌/票据：协作邀请 `collab_token` 为 32 位十六进制；房间票据与实时票据均为 `base64url(payload) + '.' + HMAC-SHA256(secret)`，比较用 `hash_equals`；`secret.key` 权限 0600；房间票据绑定 `room_password_hash` 前缀，改密即失效。
-- 输入清洗：标题/简介/标签/公告/封禁原因/离开留言等 `strip_tags` + 长度上限；聊天 `strip_tags` 合并空白；颜色值白名单；头像 URL 白名单；ops 索引与色板索引范围检查、批量上限 6000；一键填满 `auto-fill` 的 `mode` 白名单（`color|nearest`）与 `color` 色板索引校验（400），全空 / 已满分别 422 `empty_canvas / already_full`，并在事务内重新读取最新 `cells` 防止并发覆盖；公告正文过滤 HTML。
+- 输入清洗：标题/简介/标签/公告/封禁原因/离开留言等 `strip_tags` + 长度上限；聊天 `strip_tags` 合并空白；颜色值白名单；头像 URL 白名单；ops 索引与色板索引范围检查、批量上限 6000；一键完成 `auto-fill` 不再接收 `mode` / `color`（只接受 `client_id / token / room_ticket / guest_id / actor_*`），空白画布 / 已全部完成分别 422 `no_design / already_done`，并在事务内重新读取最新 `cells`、`progress`、`bead_colors` 防止并发覆盖；公告正文过滤 HTML。
 - 防 XSS：前端所有用户内容渲染走 `esc()`；`ui.js` 的 `icon()` 只接受内置图标名；后端输出 JSON 不拼接 HTML。
 - 文件隔离：上传文件名服务端生成，静态资源经过 `realpath` 前缀校验，`/media/*` 只按白名单正则提供；用户目录按 `storage/users/{用户名}_{id}_{注册时间}` 隔离（删除用户时按 `userDirCandidates()` 整目录清理）；`storage`、`src`、`bin`、`docs`、隐藏文件与根目录配置 / 脚本由 `router.php` 一律 404 拦截，并有 `storage/.htaccess`、`storage/users/.htaccess`（`Require all denied`）在 Apache 下兜底（详见 12.3.2）。
 - SQL 注入：全部预处理绑定；排序字段等由服务端白名单映射；`RateLimiter::key()` 清洗桶名。
@@ -820,7 +822,7 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - **设计色与填色进度分离**：`patterns.cells` 仍是完整设计（图纸目标色）；新增 **`patterns.progress`**（base64 位图，每格 1 bit：`1`=已填色/已拼成豆子，`0`=未填、显示图纸引导层）与 **`progress_rev`**（进度版本号）。这样封面、豆仓、广场、详情、闪卡、导出 PNG 全部沿用 `cells`，不受进度影响；导出永远是完整图纸/成品。
 - **默认全为待填色**：`progress` 默认 `''`（等同全 0），所以所有老图纸打开画室即呈「整张半透明图纸 + 底部色号」的填色底稿状态，符合「现在是一张图纸」的预期；`progress_rev` 与 `revision` 分离，填色不会触发 `CoverService::generate()` 和设计 ops 的 500 条滚动清理。
 - **填色即落笔**：画笔落到哪一格就把该格标为已填；**画笔不再改写设计色 `cells`**——若当前选中的豆子颜色与图纸设计色不同（放错色），只把颜色记进进度层的错色覆盖表 `bead_colors`，图纸原本的设计色保持不变；**橡皮 / 右键**采用两段语义——对已填格先「取下豆子」并清掉覆盖，露出图纸原本设计色，对还未放豆子的图纸格再擦一次才把图纸设计色擦掉（`cells=-1`）；**油漆桶**同色点击把相连未填区域一次填满，异色则整片改图纸设计色并清掉这些格的错色覆盖、全部标为已填；**吸管**吸的是画面上看到的颜色（已填格取实际豆子色，未填格取图纸色）。画笔/油漆桶/橡皮都支持拖动连续操作。
-- **一键填满**：补出来的空格子服务端直接置进度位为 1（补完即已拼），旧图纸补进来的格子不再显示色号。
+- **一键完成（按图纸补全）**：只把图纸上有设计色（`cells[i] >= 0`）但进度位为 0 的格子置为已填并清掉这些格的错色覆盖，补完即按图纸原本颜色显示成豆子；`cells` 设计色不变，已填格（包括错色豆子）与空白格都不动，因此不会凭空多出图纸上没有的豆子。
 
 ### 20.2 后端实现
 
@@ -829,7 +831,7 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
   - 位图辅助：`progressBytes($b64,$total)`（base64 解码并补/截到 `ceil(total/8)` 字节）、`setProgressBit(&$bytes,$i,$on)`（`$bytes[$i>>3]` 的 `1<<($i&7)` 位）、`countProgressBits($bytes,$total)`（末字节按 `total & 7` 掩码 + `v &= v-1` 计数）。
   - **`applyProgress($patternId,$input)`**：权限/封禁/冻结校验与 `applyOps` 一致（`access()['can_edit']`、`RoomService::isBanned`、`collab_frozen`），`RateLimiter::hit('ops:'.ip,600,60)`；读取 `set[]` / `clear[]` 索引（各 ≤ 6000，越界忽略，同一索引出现两次以 `clear` 后写为准），`BEGIN IMMEDIATE` 事务中在最新位图上置位/清位 → `UPDATE patterns SET progress=?, progress_rev=progress_rev+1, updated_at=?`；提交后 `Realtime::publish('pattern:'.$id, ['type'=>'progress','progress'=>完整 base64,'progress_rev','placed'=>已填数,'set','clear','clientId','actor'=>...])`；返回 `{progress, progress_rev, placed, set, clear, updated_at}`。**写入是幂等 set/clear 位操作**，多人同时填色由 SQLite 事务串行化，不依赖 op_id 去重。
   - `detail()` 输出 `progress`、`progress_rev`；`getOps($id,$after,$token,$roomTicket,$afterProgress=-1)` 增加 `after_progress` 参数：返回 `progress_rev`，且仅当 `after<=0` 或 `after_progress !== progress_rev` 时才回传整幅 `progress`（轮询开销仅在一次位图变化时约 2–6KB）；`reset` 分支同样带进度。
-  - `autoFill()`：事务里对 `$ops`（本次补出来的空格索引）逐位置进度位为 1，`progress_rev+1`；`reset` 广播与返回值都带 `progress`、`progress_rev`、`progress_placed`。
+  - `autoFill()`：事务里对 `$todo`（有设计色但还没填的格索引）逐格置进度位为 1 并清错色覆盖，`progress_rev+1`；`cells` 不变，`reset` 广播与返回值都带 `progress`、`progress_rev`、`progress_placed`、`bead_colors`。
 - `src/Api.php`：`GET /api/patterns/{id}/ops` 读取 `after_progress` 传入 `getOps`；新增 `POST /api/patterns/{id}/progress`（`applyProgress`），权限/限流/错误语义与 `ops` 一致（访客凭邀请令牌可用）。
 - `public/assets/js/collab.js`：`handleMessage` 新增 `case 'progress'` → `handlers.onProgress(msg)`；`case 'reset'` 把整条消息作为第三参数传给 `onReset(cells, revision, msg)`；轮询 `pollOnce()` 的 `/ops` 带 `after_progress=${getProgressRev()}`，响应带 `progress` 时触发 `onProgress({...,silent:true})`；WS `joined` 后调用 `syncProgressOnce()` 补拉断线期间遗漏的进度；`getProgressRev` 由编辑器提供。
 
@@ -866,7 +868,7 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 
 - **进度位与图纸色解耦**：若远端把人已填的格子擦成空格（`cells=-1`），进度位不会自动清（该格不绘制、也不计入进度）；之后该格被重新上色时会直接显示为已填。属可接受的边界，若需严格清理可在远端 `op c=-1` 时顺带提交 `clear` 位。
 - **错色豆子覆盖（补丁，见 20.8）**：`bead_colors` 只在「放上去的豆子与图纸设计色不同」或「图纸格为空格却放了豆子」时才占一项，正常按图纸填对色不会增长（空串）。后端在 `clear` 位时自动删覆盖、被油漆桶/一键填满改写设计色的格子覆盖自动清空；`bead_colors` 随 `progress` 一起在 `detail` / `/ops`（仅进度版本变化时）/ 进度广播 / 重置广播 / 回包中整表传输。旧版画室把错色直接写进 `cells` 的历史数据（如正式库图纸 29 曾有两格被写成 A6）已用一次系统修复 op 还原为 F18（见 HANDOVER），新代码不会再产生此类数据。
-- **一键填满的撤销**：补全时写入的进度位不进入该步的 `marks`，撤销后格子回到空格（不绘制、不计入），重做后仍按已填显示。
+- **一键完成的撤销**：补全写入的进度位与清除的错色覆盖会分别记入该步的 `marks`（`[i, 0, 1]`）与 `tints`（`[i, 错色索引, -1]`），撤销时经 `POST /progress` 把这些格清回未填并恢复错色覆盖（设计色不变），重做再置回已填；作弊补全标记与成就锁定不受撤销影响。
 - **色号显示阈值**：格子小于约 20px（`cell*0.3 < 5.9`）时不画色号，只看半透明色块；放大或「适应画面」后自动出现，与「图纸底部色号」的定位一致。
 - **位图体积**：116×116 → 1,682 字节（base64 ≈ 2.3KB），232×146 → 4,234 字节（≈ 5.7KB），随 `detail`/广播/进度变化的轮询各传一次，本地无压力。
 - **预览成品** 只改画布渲染，不写入任何数据；开关是每台设备各自的本机偏好，不随房间同步。
@@ -880,7 +882,7 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
   - `Db::migrate()` 新增 `ensureColumn($pdo,'patterns','bead_colors',"TEXT NOT NULL DEFAULT ''")`；`detail()` 输出 `bead_colors`；`getOps()` 在回传 `progress` 的同一条件分支里回传 `bead_colors`；`autoFill()` / `applyProgress()` 的广播与回包都带 `bead_colors`。
   - `decodeBeadColors($json)` 宽容解析（空串/非法 JSON → 空数组，只收 `i>=0 && c>=0`）；`encodeBeadColors($map)` 排序后用 `(object)` 强制 JSON 对象（空 → `''`）。
   - `applyProgress()` 新增请求字段 `colors: { "格索引": 色号索引 }`（≤6000 项；`-1` = 去掉覆盖；色号非法 400「填色里出现了不存在的色号」；`set/clear/colors` 全空才 400「没有收到要保存的填色进度」）。事务里：置/清位 → 应用 `colors` → **对所有 `clear` 的索引自动 `unset($overrides[$i])`**（即使请求没带 `colors`，取下豆子也一定清覆盖）→ `UPDATE patterns SET progress=?, bead_colors=?, progress_rev=?, updated_at=?`；广播与回包追加 `bead_colors`（整表 JSON）与 `colors`（本次增量）。
-  - `autoFill()` 补全空白格时同步 `unset` 这些格子的覆盖（补全改的是设计色），把结果写回 `bead_colors` 并随 `reset` 广播/回包返回。
+  - `autoFill()` 按图纸补全未填格时同步 `unset` 这些格子的错色覆盖（补完按图纸色显示），已填格的覆盖保持不变，把结果写回 `bead_colors` 并随 `reset` 广播/回包返回。
   - 复制 / 复刻 / 新建走 `create()` 显式列插入，`bead_colors` 取默认空串，不继承进度与覆盖。
 - **画室（`editor.js`）**：
   - `decodeBeadColors(raw,total,paletteSize)` 解析服务端 JSON；状态 `beadColors` 与 `pendingTints`；`beadIndexAt(i)` 取实际豆子色；绘制时已填格按 `beadIndexAt` 画豆子、未填格按 `cells` 画半透明图纸/豆子预览；空白格定位点跳过已填格。
@@ -959,3 +961,12 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
 - **修复「画布显示」折叠失效**：`applyViewToggleUI()` 找开关行用的是 `$('[data-view-panel-body]', panel)`，但模板里只写了 `id="ed-view-panel-body"`，导致 `body.hidden` 从未生效（只有箭头转了、开关行还在）。现在模板补上 `data-view-panel-body`，JS 加 `.ed-view-toggles` 兜底，CSS 增加 `.ed-view-dock.is-collapsed .ed-view-toggles { display: none }` 双重保险；点胶囊即收起只剩「画布显示 N/7 ▸」，再点展开。
 
 - **后台「图纸管理」支持查看 / 添加 / 撤销作弊补全状态**：`Admin::patterns()` 新增 `cheat` 筛选（`'1'` → `p.auto_filled = 1`、`'0'` → `= 0`），列表项新增 `auto_filled` / `auto_fill_at`；`Admin::handle()` 新增 `POST /api/admin/patterns/{id}/cheat`（body `{"cheat": true|false}`，严格校验：只接受布尔或 0/1/true/false 字符串，其它返回 422）→ `setPatternCheat()`：标记时 `auto_filled = 1` 且 `auto_fill_at` 保留原值或取当前时间，撤销时两者清零，不改 `cells` / 进度 / `updated_at`，写审计日志 `admin.pattern.cheat`（「被标记为作弊补全（成就锁定）」/「被撤销作弊补全标记（恢复纯手工成就）」），返回 `PatternService::summary()`。`admin.js`：`ACTION_META` 加 `admin.pattern.cheat`；`stateByTab.patterns` 增加 `cheat`（含 URL query 同步与重置）；筛选栏新增「全部来源 / 仅作弊补全 / 仅纯手工」下拉；表格可见性列用 `.adm-flag-cell` 并排显示「作弊补全」徽标（`.adm-badge.is-cheat` 胶带黄底，title 带时间）；操作列新增 `data-pattern-cheat` 按钮（未标记显示「标记作弊」、已标记显示「撤销作弊」）→ `togglePatternCheat()` 二次确认后 POST。已确认接口受登录 / CSRF 保护（未登录 GET 401、无 token POST 403 csrf_check），PHP 与 JS 语法检查通过。
+
+
+### 21.6 一键填满改名「一键完成」并按图纸补全（第十三轮）
+
+- **需求**：原「一键填满」可以选颜色或就近扩散，会把图纸上没有的空格也填满，和「按图纸拼豆」不是一回事；改名「一键完成」，改为只按图纸补全对应色块，并在不可用时给出明确说明。
+- **后端（`PatternService::autoFill()`，路由仍为 `POST /api/patterns/{id}/auto-fill`）**：删除 `mode` / `color` 与多源 BFS，改为在事务内读取 `cells` / `progress` / `bead_colors`，找出「有设计色（`cells[i] >= 0`）但进度位为 0」的格子 `$todo`，逐格置进度位并清掉该格错色覆盖；`cells`、已填格（含错色豆子）、空白格都不动；`designCount === 0` → 422 `no_design`，`$todo` 为空 → 422 `already_done`；写 `progress / bead_colors / progress_rev+1 / revision+1 / auto_filled=1 / auto_fill_at`（首次时间保留），不写 `cells / beads / colors_count`；插入 `ops_json='[]'` 占位 op 以保持 revision 连续；首次标记时写系统聊天，广播 `reset` 附带 `progress / progress_rev / progress_placed / bead_colors / filled`；返回 `mode:'pattern'` 与同样字段。
+- **前端（`editor.js`）**：顶栏按钮文案改「一键完成」，`countUnfilledDesign()` 统计 `cells[i] >= 0 && !placed[i]`；`autoFillBlockReason()` 返回只读原因 / 空白画布 / 已全部完成三种说明；`syncAutoFillBtn()` 不再设 `disabled`，改切 `.is-blocked`（`enhance.css`：`opacity:.5; filter:saturate(.55); cursor:not-allowed`）与 `aria-disabled`，title 带原因；点击时若被阻止直接 `toast(reason,'info',3400)`，可用才打开弹窗；弹窗去掉模式与颜色选择，只显示未填格数 / 完成百分比与作弊警告；`applyAutoFillResult()` 应用 `res.cells/progress/bead_colors`，并把进度位与错色覆盖变化记成可撤销步骤（`marks` / `tints`），撤销可还原未填与错色；实时 `reset` 的活动条与 toast 文案改为「用『一键完成』按图纸补全了 N 格」。
+- **文案统一**：`admin.js`（标记作弊确认与按钮 title）、`explore.js` / `studio.js`（作弊补全徽标 title）、`collab.js` 注释、`Admin.php` / `Db.php` 注释、`enhance.css` 注释、`README.md` 同步改为「一键完成」；历史测试记录中的「一键填满」标注为旧版。
+- **验证（隔离数据目录 + 8198）**：4×3 测试图（9 个设计格、3 个空格，预填 2 格且其中 1 格带错色覆盖、另有 1 个未填设计格带错色覆盖）调用 `auto-fill` → `filled=7`、`mode='pattern'`、`cells` 原样不变、`progress` 位图 9 个设计位全为 1 且 3 个空格位仍为 0、`bead_colors` 只保留已填格的错色覆盖（未填格的覆盖被清）、`revision+1`、`progress_rev+1`、`auto_filled=1`、`auto_fill_at` 写入、`pattern_ops` 写入 `[]` 占位行、系统聊天记录「用『一键完成』按图纸补全了 7 格…」；再次调用 → 422 `already_done`；空白画布 → 422 `no_design`；已全部填完（含带错色版本）→ 422 `already_done` 且不修改任何字段；未登录调用 403；`node --check` 全部前端 JS 与 `php -l`（PatternService / Admin / Db）通过；隔离目录已清理。

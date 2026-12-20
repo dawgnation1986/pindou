@@ -377,7 +377,7 @@ final class PatternService
             'forks' => (int) $p['forks'],
             'beads' => (int) $p['beads'],
             'colors_count' => (int) $p['colors_count'],
-            // 作弊补全标记：用过一键填满后永久为 true，纯手工成就随之锁定
+            // 作弊补全标记：用过一键完成后永久为 true，纯手工成就随之锁定
             'auto_filled' => (int) ($p['auto_filled'] ?? 0) === 1,
             'auto_fill_at' => (int) ($p['auto_fill_at'] ?? 0),
             'cover' => '/media/cover/' . $p['cover_name'] . '.png?v=' . (int) $p['revision'] . '-' . (int) $p['updated_at'],
@@ -1178,10 +1178,11 @@ final class PatternService
     }
 
     /* ---------------------------------------------------------------------
-     * 一键填满（作弊补全）：把所有空格子一次性补上颜色
+     * 一键完成（作弊补全）：按图纸把还没填的格子一次补上对应的豆子颜色
+     * 不改图纸设计色（cells 不变），只把进度位图里这些格标为已填、清掉这些格的错色覆盖，
+     * 让每个没填的格子按图纸显示成对应颜色的豆子；没有设计色的空白格不处理。
      * 像 Minecraft 开了作弊的存档：使用后 patterns.auto_filled 永久为 1，
-     * 「纯手工成就」随之锁定（不可恢复）。填满结果照常写入 ops 历史与实时广播，
-     * 因此之后仍可撤销 / 修改，但标记不会消失。
+     * 「纯手工成就」随之锁定（不可恢复）；之后仍可逐格取下 / 撤销重做，但标记不会消失。
      * ------------------------------------------------------------------ */
 
     public static function autoFill(int $patternId, array $input): array
@@ -1203,11 +1204,6 @@ final class PatternService
         }
         RateLimiter::hit('ops:' . App::clientIp(), 600, 60, '保存改动太快了');
 
-        $mode = Http::str($input['mode'] ?? 'color') === 'nearest' ? 'nearest' : 'color';
-        $color = Http::int($input['color'] ?? -1);
-        if ($mode === 'color' && !Palette::validIndex($color)) {
-            Http::fail('先选一个要用来填满的豆子颜色');
-        }
         $clientId = substr(preg_replace('/[^A-Za-z0-9_\-]/', '', Http::str($input['client_id'] ?? '')) ?: '', 0, 64);
         if ($isOwner) {
             $actorName = (string) $access['user']['display_name'];
@@ -1234,102 +1230,52 @@ final class PatternService
             if (count($cells) < $total) {
                 $cells = array_pad($cells, $total, -1);
             }
-            $blanks = [];
+            $bytes = self::progressBytes((string) ($fresh['progress'] ?? ''), $total);
+            $overrides = self::decodeBeadColors((string) ($fresh['bead_colors'] ?? ''));
+            $designCount = 0;
+            $todo = [];
             for ($i = 0; $i < $total; $i++) {
                 if ((int) ($cells[$i] ?? -1) < 0) {
-                    $blanks[] = $i;
+                    continue;
+                }
+                $designCount++;
+                $isPlaced = (ord($bytes[$i >> 3]) & (1 << ($i & 7))) !== 0;
+                if (!$isPlaced) {
+                    $todo[] = $i;
                 }
             }
-            if (!$blanks) {
+            if ($designCount === 0) {
                 $pdo->exec('ROLLBACK');
-                Http::fail('图纸已经填满了，没有空格子需要补全', 422, ['code' => 'already_full']);
+                Http::fail('空白画布没有图纸色块，没法一键完成；先画点东西或换一张有图纸的再试', 422, ['code' => 'no_design']);
             }
-            $filledCount = 0;
-            if ($mode === 'color') {
-                foreach ($blanks as $i) {
-                    $cells[$i] = $color;
-                }
-                $filledCount = count($blanks);
-            } else {
-                // 智能补全：多源 BFS，按离每格最近的豆子颜色向外扩散
-                $queue = [];
-                for ($i = 0; $i < $total; $i++) {
-                    if ((int) $cells[$i] >= 0) {
-                        $queue[] = $i;
-                    }
-                }
-                $head = 0;
-                while ($head < count($queue)) {
-                    $i = $queue[$head++];
-                    $c = (int) $cells[$i];
-                    if ($c < 0) {
-                        continue;
-                    }
-                    $x = $i % $width;
-                    $y = intdiv($i, $width);
-                    $neighbors = [];
-                    if ($x > 0) {
-                        $neighbors[] = $i - 1;
-                    }
-                    if ($x < $width - 1) {
-                        $neighbors[] = $i + 1;
-                    }
-                    if ($y > 0) {
-                        $neighbors[] = $i - $width;
-                    }
-                    if ($y < $height - 1) {
-                        $neighbors[] = $i + $width;
-                    }
-                    foreach ($neighbors as $n) {
-                        if ((int) $cells[$n] < 0) {
-                            $cells[$n] = $c;
-                            $queue[] = $n;
-                            $filledCount++;
-                        }
-                    }
-                }
-                if ($filledCount === 0) {
-                    $pdo->exec('ROLLBACK');
-                    Http::fail('图纸还是全空的，先画几颗豆子，或改用「统一颜色填满」', 422, ['code' => 'empty_canvas']);
-                }
+            if (!$todo) {
+                $pdo->exec('ROLLBACK');
+                Http::fail('图纸已经按图纸全部完成了，没有还需要填的格子', 422, ['code' => 'already_done']);
             }
-
-            [$beads, $colors] = self::stats($cells);
+            // 按图纸补全：这些格子逐个标为已填，并清掉压在上面的错色豆子覆盖，让它们显示图纸原本的颜色
+            $filledCount = count($todo);
+            foreach ($todo as $i) {
+                self::setProgressBit($bytes, $i, true);
+                unset($overrides[$i]);
+            }
+            $progress = base64_encode($bytes);
+            $beadColors = self::encodeBeadColors($overrides);
+            $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
             $newRevision = (int) $fresh['revision'] + 1;
             $now = App::now();
             $wasAutoFilled = (int) ($fresh['auto_filled'] ?? 0) === 1;
             $opId = App::randomToken(12);
-            $cellsJson = json_encode($cells, JSON_UNESCAPED_UNICODE);
-            $ops = [];
-            foreach ($blanks as $i) {
-                if ((int) $cells[$i] >= 0) {
-                    $ops[] = [$i, (int) $cells[$i]];
-                }
-            }
-            $opsJson = json_encode($ops, JSON_UNESCAPED_UNICODE);
-            // 补全出来的格子直接算作已填色/已拼，画布上不再显示半透明引导层与色号
-            $bytes = self::progressBytes((string) ($fresh['progress'] ?? ''), $total);
-            foreach ($ops as $op) {
-                self::setProgressBit($bytes, (int) $op[0], true);
-            }
-            $progress = base64_encode($bytes);
-            // 补全出来的格子改的是图纸设计色，之前压在上面的错色豆子覆盖一并清掉
-            $overrides = self::decodeBeadColors((string) ($fresh['bead_colors'] ?? ''));
-            foreach ($ops as $op) {
-                unset($overrides[(int) $op[0]]);
-            }
-            $beadColors = self::encodeBeadColors($overrides);
-            $progressRev = (int) ($fresh['progress_rev'] ?? 0) + 1;
+            // 设计色 cells 不变，只写进度、错色覆盖与作弊补全标记；revision 照常 +1 以便协作端整幅刷新
             Db::run(
-                'UPDATE patterns SET cells = ?, revision = ?, beads = ?, colors_count = ?, auto_filled = 1,
+                'UPDATE patterns SET revision = ?, auto_filled = 1,
                     auto_fill_at = CASE WHEN auto_filled = 1 THEN auto_fill_at ELSE ? END,
                     progress = ?, bead_colors = ?, progress_rev = ?, updated_at = ? WHERE id = ?',
-                [$cellsJson, $newRevision, $beads, $colors, $now, $progress, $beadColors, $progressRev, $now, $patternId]
+                [$newRevision, $now, $progress, $beadColors, $progressRev, $now, $patternId]
             );
             Db::run(
                 'INSERT INTO pattern_ops (pattern_id, revision, op_id, actor_id, actor_name, actor_color, client_id, ops_json, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [$patternId, $newRevision, $opId, $actorId, $actorName, $actorColor, $clientId, $opsJson, $now]
+                [$patternId, $newRevision, $opId, $actorId, $actorName, $actorColor, $clientId, '[]', $now]
             );
             Db::run(
                 'DELETE FROM pattern_ops WHERE pattern_id = ? AND id NOT IN (SELECT id FROM pattern_ops WHERE pattern_id = ? ORDER BY revision DESC LIMIT ' . self::OPS_KEEP . ')',
@@ -1342,11 +1288,13 @@ final class PatternService
         }
 
         $updated = Db::one('SELECT * FROM patterns WHERE id = ?', [$patternId]);
+        $beads = (int) $updated['beads'];
+        $colors = (int) $updated['colors_count'];
         CoverService::generate($updated);
         if (!$wasAutoFilled) {
             self::pushSystemMessage(
                 $patternId,
-                $actorName . ' 用「一键填满」补全了 ' . $filledCount . ' 格，这张图纸被标记为作弊补全（纯手工成就已锁定）'
+                $actorName . ' 用「一键完成」按图纸补全了 ' . $filledCount . ' 格，这张图纸被标记为作弊补全（纯手工成就已锁定）'
             );
         }
         Realtime::publish('pattern:' . $patternId, [
@@ -1370,8 +1318,7 @@ final class PatternService
 
         return [
             'filled' => $filledCount,
-            'mode' => $mode,
-            'color' => $mode === 'color' ? $color : null,
+            'mode' => 'pattern',
             'revision' => $newRevision,
             'beads' => $beads,
             'colors_count' => $colors,

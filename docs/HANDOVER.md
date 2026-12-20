@@ -22,6 +22,14 @@
 | 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；地址页支持**随时更换地址**（右上角「更换地址」）、`/api/health` 连接测试（失败可「仍然打开」）、最近 6 个历史地址芯片；未写协议时内网地址自动补 `http://`、其它域名补 `https://`；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat`，外网测试用根目录 `start-tunnel.bat`；**GitHub Actions** 工作流 `.github/workflows/android-apk.yml`（Node 22 + JDK 17 → `npm ci` → `expo prebuild --platform android --no-install` → `gradlew assembleRelease` → 校验内嵌 JS bundle → 上传），push `mobile/**` 自动触发或 Actions 页手动 Run workflow，Artifact `pindou-android-release-apk` 含 `app-release.apk`（release 构建，**内嵌 Hermes JS，装到手机可直接打开**；签名用 Expo 模板默认 `debug.keystore`，仅适合测试；30 天过期。旧 `assembleDebug` 的 `pindou-android-debug-apk` 因不内嵌 JS 只停在启动图，已弃用）。run #6（`4f291e1`）产物已验证（含 1,316,828 字节 `assets/index.android.bundle`），本机另存一份 `mobile/dist/pindou-android-release.apk`（68,543,200 字节，已 gitignore） |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
+**第十三轮修订摘要（2026-12-20 晚，一键完成）**
+
+1. **一键填满 → 一键完成（按图纸补全）**：`PatternService::autoFill()` 去掉 `mode`（`color|nearest`）与 `color` 入参和就近扩散，改为只处理「图纸上有设计色（`cells[i] >= 0`）但进度位为 0」的格子：逐格置进度位为 1 并清掉该格的错色覆盖，让它们按图纸原本颜色显示成豆子；**不改设计色 `cells`**，已填格（包括放错颜色的豆子）与空白格都不动。空白画布 422 `no_design`、已全部完成 422 `already_done`；写 `progress / bead_colors / progress_rev+1 / revision+1 / auto_filled=1 / auto_fill_at`（首次时间保留），不写 `cells / beads / colors_count`；`pattern_ops` 插入 `ops_json='[]'` 占位行保持 revision 连续；首次标记写系统聊天「用『一键完成』按图纸补全了 N 格…」，广播 `reset` 附带 `progress / progress_rev / progress_placed / bead_colors`；返回 `{filled, mode:'pattern', revision, beads, colors_count, auto_filled:true, auto_fill_at, progress, progress_rev, bead_colors, updated_at, cells}`。路由仍为 `POST /api/patterns/{id}/auto-fill`。
+2. **不可用时的说明**：顶栏按钮文案改「一键完成」；只读 / 空白画布 / 已全部完成三种情况**不再 `disabled`**（会吞掉点击），改为 `.is-blocked`（变淡 + `cursor:not-allowed`）+ `aria-disabled="true"`，title 写明原因，点击弹 toast 说明具体原因；可用时才打开确认弹窗（弹窗去掉了模式与颜色选择，显示未填格数 / 完成百分比 / 作弊警告）。
+3. **撤销与协作**：`applyAutoFillResult()` 把补全的进度位与清掉的错色覆盖记入该步的 `marks` / `tints`（`ops` 为空），撤销时经 `POST /progress` 还原为未填并恢复错色覆盖、重做再置回，作弊标记不受影响；其他成员经 WS `reset` / 轮询 `/ops`（`progress_rev` 变化时带位图）同步补全结果与作弊徽标，活动条与 toast 文案改为「一键完成」。
+4. **文案统一**：`admin.js` / `explore.js` / `studio.js` / `collab.js` / `Admin.php` / `Db.php` / `enhance.css` / `README.md` 中残留的「一键填满」全部改为「一键完成」，历史测试记录标注为旧版。
+5. **验证**：隔离数据目录 + Web 8198 实测（4×3 测试图 9 个设计格 / 3 个空格，预填 2 格且 1 格带错色、另 1 个未填设计格带错色）：`auto-fill` → `filled=7`、`mode='pattern'`、`cells` 不变、位图 9 个设计位全 1 且 3 个空格位为 0、`bead_colors` 只留已填格的错色覆盖、`revision+1`、`progress_rev+1`、`auto_filled=1`、占位 op 与系统聊天写入；再次调用 422 `already_done`；空白画布 422 `no_design`；已全部填完（含带错色）422 `already_done` 且不改字段；未登录 403；`node --check` 全量 JS 与 `php -l` 通过；隔离目录已清理。
+
 **第十轮修订摘要（2026-12-20 晚，云拼豆填色）**
 
 1. **半透明图纸 + 底部色号 → 填完变豆子**：`patterns` 新增 `progress`（base64 位图，每格 1 bit，`1`=已填/已拼成豆子、`0`=待填）与 `progress_rev`（进度版本号，与 `revision` 解耦，避免触发封面重生成与 ops 滚动）；`progress=''` 视为全 0，即打开就是整张待填图纸。`pixel.js` 新增 `drawGuideCell()`（`GUIDE_ALPHA=0.34` 半透明基色铺格透出纸底 `#F9F2E6`、`cell>=7` 加淡内描边、`cell>=9` 且字号 `>=5.9px` 用 `codeInkFor(mixHex(base,'#F9F2E6',0.34))` 自适应深浅在格底印色号）；`editor.js` 每格：`placed[i]` 或开启「预览成品」→ `drawPatternCell` 实心豆子，否则按「图纸」开关画 `drawGuideCell`（色号是否显示另受「色号」开关控制）。
@@ -138,18 +146,18 @@ D:\Pdou\stop.bat
 | --- | --- | --- | --- |
 | 查看图纸 / 聊天记录 | ✅ | ✅（房间有密码时需先解锁） | ✅ |
 | 涂改（ops）/ 实时票据 / 发聊天 | ✅ | ✅（被禁言可涂不能聊；被封禁期间 ops / 聊天 / 新票据全部拒绝） | ❌ |
-| 一键填满（`auto-fill`） | ✅ | ✅（被封禁 403 `kicked` / 冻结 403 `frozen` / 只读组态拒绝） | ❌ |
+| 一键完成（`auto-fill`，按图纸补全） | ✅ | ✅（被封禁 403 `kicked` / 冻结 403 `frozen` / 只读组态拒绝） | ❌ |
 | 改标题 / 切样式 / 发布 / 开关协作 / 设房间密码 / 冻结 / 禁言 / 请出 / 封禁列表与解除 / 离开与返回 | ✅ | ❌（403） | ❌ |
 | 账号封禁 / 解封 / 发布公告 | 管理员后台 | ❌ | ❌ |
 | 导出拼豆闪卡（HTML / PNG） | ✅ | ✅（画室右上「导出」菜单；详情页「导出闪卡」对所有能看图纸的人开放） | ✅（仅详情页按钮） |
 
-**一键填满与拼豆闪卡速查（第六轮）**
+**一键完成（原一键填满）与拼豆闪卡速查**
 
 | 项 | 说明 |
 | --- | --- |
-| 画室入口 | 顶栏「一键填满」按钮（已填满 / 只读 / 非可编辑时自动禁用；用过之后变红 `is-cheat`）；标题下红色胶囊「作弊补全 · 成就已锁定」显示并带首次时间提示 |
-| 弹窗内容 | 模式二选一：`统一颜色填满`（从 272 色色板选一色填满所有空格）/ `就近扩散`（已有有色格多源 BFS，只填空格）；红色警告说明永久锁定；`already_full` / `empty_canvas` / 缺色 / `frozen` / `kicked` 均给明确 toast |
-| 是否永久 | 是。`patterns.auto_filled=1` 与首次 `auto_fill_at` 落库，之后手绘、擦除、撤销、复制、复刻都不会清除；没有「取消标记」接口（设计如此） |
+| 画室入口 | 顶栏「一键完成」按钮（按图纸把还没填的格子补上对应颜色；只读 / 空白画布 / 已全部完成时变淡 `.is-blocked` + `aria-disabled`，**仍可点击**并弹 toast 说明原因，title 也写明；用过之后变红 `is-cheat`）；标题下红色胶囊「作弊补全 · 成就已锁定」显示并带首次时间提示 |
+| 弹窗内容 | 不再选模式或颜色：显示未填格数 / 完成百分比，确认后按图纸补全（不改设计色，已填格与错色豆子、空白格都不动）；红色警告说明永久锁定；`already_done` / `no_design` / `frozen` / `kicked` 均给明确 toast |
+| 是否永久 | 图纸内永久：`patterns.auto_filled=1` 与首次 `auto_fill_at` 落库，之后手绘、擦除、撤销、复制、复刻都不会清除；只有管理员可在后台「图纸管理」手动标记 / 撤销作弊（`POST /api/admin/patterns/{id}/cheat`，写审计日志） |
 | 跨页面标识 | 豆仓卡片 `.badge.is-cheat`「作弊补全」；详情页 `.cheat-stamp.is-cheat`（红章）/ `.cheat-stamp.is-clean`（手工金印）；闪卡红章 / 金印按 `pattern.auto_filled` 区分 |
 | 闪卡导出位置 | 画室「导出」菜单 →「导出拼豆闪卡…」（`[data-export-flashcard]`）；图纸详情操作区「导出闪卡」（`[data-export-card]`）→ 同一弹窗 `.modal-card-export`（`[data-fc-kind="html"]` / `"image"`、`[data-fc-go]`、`[data-fc-cancel]`） |
 | 下载文件名 | `{标题}_闪卡.html`（自包含，约 60–130KB，随图纸尺寸增长）/ `{标题}_闪卡.png`（1080×1512，约 1.2MB） |
@@ -213,11 +221,11 @@ D:\Pdou\stop.bat
 | 换完头像顶栏没变、画室里没头像 | 旧 `ui.js` 未监听 `pindou:profile`，或旧 `collab-server.php` 未输出 `avatar_url` | 确认前端为新代码并强刷；重启实时服务；画室里需重新进入页面（`prepare()` 会带 `actor_avatar`） |
 | 注册报「暂时关闭了新用户注册」 | 后台「站点设置 → 开放注册」被关闭 | 管理员到 `/admin` 站点设置重新开启 |
 | 数据库锁错误 `database is locked` | 多请求并发 + 长事务；WAL 与 `busy_timeout=6000` 已开启 | 一般重试即恢复；避免把大 SQL 直接跑在正式库上，备份时停机或 checkpoint |
-| 画室/豆仓「作弊补全」徽标不显示 | 旧缓存；或图纸 `auto_filled` 仍为 0（没用过一键填满）；或轮询降级时旧 `collab.js` 没处理 `/ops` 返回的 flag | 强刷；查 `SELECT id,auto_filled,auto_fill_at FROM patterns WHERE id=?`；确认 `getOps()` 三个 return 都带 `auto_filled/auto_fill_at` |
-| 想清除「作弊补全」标记 | 设计如此：标记一旦写入永久保留（Minecraft 开作弊存档式），没有取消接口 | 需要干净图纸请新建 / 重新生成一张；不要在数据库里手工改，会与页面缓存和步骤面板不一致 |
-| 一键填满提示「图纸已经填满了」/「图纸还是全空的」 | `already_full` 没有任何空格；`nearest` 在全空画布上没有种子可扩散（`empty_canvas`） | 全空图请改选「统一颜色填满」；已填满无需再填 |
-| 一键填满提示被冻结 / 被请出 / 已被禁言 | 冻结 403 `frozen`、封禁 403 `kicked` 由 `access()` 返回；主人可回画室或解封 | 主人回画室 / 解除封禁 / 等冻结解除后重试（见第 5 节前几条） |
-| 大图一键填满后点撤销保存失败或很慢 | 单次 `applyOps` 硬上限 6000 条，100×100 填满撤销有 8,400+ 格 | 新 `flush()` 已自动每批 ≤6000 顺序提交（6,000 + 2,400）；若仍旧，确认浏览器加载的是第六轮 `editor.js` |
+| 画室/豆仓「作弊补全」徽标不显示 | 旧缓存；或图纸 `auto_filled` 仍为 0（没用过一键完成、也没被管理员标记）；或轮询降级时旧 `collab.js` 没处理 `/ops` 返回的 flag | 强刷；查 `SELECT id,auto_filled,auto_fill_at FROM patterns WHERE id=?`；确认 `getOps()` 三个 return 都带 `auto_filled/auto_fill_at` |
+| 想清除「作弊补全」标记 | 图纸侧不可逆（Minecraft 开作弊存档式）；管理员可在后台「图纸管理」点「撤销作弊」或调用 `POST /api/admin/patterns/{id}/cheat {cheat:false}`（写操作日志） | 普通用户需新建 / 重新生成一张；不要直接改数据库，会与页面缓存不一致 |
+| 一键完成按钮变淡 / 点了提示不能使用 | 只读模式 / 空白画布（`no_design`）/ 图纸已经全部填完（`already_done`）；按钮不设 `disabled`，点击会 toast 具体原因，悬停 title 也写明 | 按提示处理：只读需主人给权限；空白画布先画点东西；已全部完成无需再操作 |
+| 一键完成提示被冻结 / 被请出 / 已被禁言 | 冻结 403 `frozen`、封禁 403 `kicked` 由 `access()` 返回；主人可回画室或解封 | 主人回画室 / 解除封禁 / 等冻结解除后重试（见第 5 节前几条） |
+| 大图一键完成后点撤销保存失败或很慢 | 补全撤销走 `/progress` 的 `marks` / `tints`，单批 ≤6000 格，大图会分批提交 | `flush()` 已自动每批 ≤6000 顺序提交；若仍旧，强刷确认加载的是最新 `editor.js` |
 | 闪卡 HTML 打开后没有倾斜/镭射动效 | 系统开了「减少动态效果」（`prefers-reduced-motion: reduce`）会禁用动效，属预期；或文件被邮件/聊天软件截断 | 用浏览器直接打开下载的原文件；需要动效时关闭系统减弱动态效果 |
 | 闪卡 HTML 文件偏大 / 图片不显示 | 画面以内嵌 `data:image/png;base64` 保存，体积随图纸尺寸增长（常规 60–130KB）；旧版本或手工编辑可能导致 dataURL 断裂 | 不要用文本编辑器改 HTML；需要分享压缩可以改用 PNG 闪卡 |
 | 导出的闪卡 PNG 不是 1080×1512 | PNG 闪卡固定 1080×1512 竖版卡面，和画室「导出 PNG（成品图 1×/2×/3×）」不是同一个功能 | 要成品大图用导出菜单里的 PNG 导出；要收藏卡用「导出拼豆闪卡 → PNG」 |
@@ -240,16 +248,16 @@ D:\Pdou\stop.bat
 9. **步骤面板的撤销栈仅当前页面内存有效**：`undoStack/redoStack` 最多 60 步，刷新页面后清空（改动已落库，不受影响）；远端协作者的 op 不会进本地栈，避免撤销掉别人的修改。
 10. **演示账号**：正式上线前请在后台修改 `demo` 等体验账号密码或停用它们，并在「站点设置」按需关闭开放注册。
 11. **广场 / 列表封面不体现 8 种样式**：`CoverService.php` 的封面是 GD 手绘卡片，固定豆子串珠画法、不读取 `cell_style`；切换样式会触发封面重生成与地址版本变化（避免缓存），但封面外观不会随样式改变。完整样式效果在画室、创建页预览与导出 PNG 中。若产品要求封面同步样式，在 `CoverService::generate()` 里按 `cell_style` 分支即可（属增强项，非缺陷）。
-12. **一键填满的 `pattern_ops` 体积**：一次填满会把所有被填格写进一条 op（`ops_json` 可为上万组 `[i,c]`，100×100 全图约数百 KB），大图频繁填满/撤销会让 `pattern_ops` 增长较快；目前没有按大小裁剪的自动压缩（只保留 `OPS_KEEP` 条数与 revision 历史）。同时 `applyOps` 单请求 6000 条上限保留不变，所以撤销大图填满必须走 `flush()` 分批。
-13. **作弊标记不可清除**：`auto_filled` 只增不减（含复制/复刻继承），没有「取消标记」接口与后台入口；老数据迁移后默认 `auto_filled=0` 会被视为手工。若业务上要允许申诉撤销，应新增管理员专用接口并同步广播 `meta`/`reset`。
+12. **一键完成的 `pattern_ops` 与进度体积**：按图纸补全不再改 `cells`，`pattern_ops` 只写一条 `ops_json='[]'` 占位行（保持 revision 连续），不会再出现上万组 `[i,c]` 的大 op；实际改动在 `progress` 位图（100×100 约 1.25KB）与 `bead_colors` 覆盖表里，撤销经 `/progress` 分批提交（单批 ≤6000 格）。
+13. **作弊标记**：图纸自身操作不会清除 `auto_filled`（只增不减，含复制/复刻继承），老数据迁移后默认 `auto_filled=0` 会被视为手工；管理员可在后台「图纸管理」标记 / 撤销作弊（`POST /api/admin/patterns/{id}/cheat`，严格布尔校验，写审计日志 `admin.pattern.cheat`，不改 cells/进度）。后台改动目前不主动向在线画室广播，画室下次刷新或收到 `reset`/轮询 `/ops` 时同步。
 14. **闪卡是纯前端生成**：`card.js` 依赖画室/详情页已加载的 `pattern.cells` 与 `state.palette`，HTML 内嵌画面是 `data:image/png;base64`（体积随图纸尺寸增长，常规 60–130KB；100×100 约 300KB+）；卡面标题/简介按长度自动省略，字体回退到 `KaiTi` / `Microsoft YaHei`（缺字时浏览器回退），不是服务端出图；PNG 闪卡固定 1080×1512，不与成品 PNG 导出的 1×/2×/3× 尺寸联动。导出后不能从服务端重新渲染旧卡面（无存档），只能重新导出。
-15. **一键填满的广播为全量 `reset`**：为了让所有客户端一次到位，`autoFill()` 广播整张 `cells` 数组（万格级 JSON），在线房间人数很多时会瞬时放大大消息体积；轮询客户端则在下次 `/ops` 拿全量。当前定位为小房间协作，如要支撑几十人房间可改为增量 op + 客户端比较。
+15. **一键完成的广播为全量 `reset`**：为了让所有客户端一次到位，`autoFill()` 广播整张 `cells` 数组外加 `progress / bead_colors`（万格级 JSON），在线房间人数很多时会瞬时放大大消息体积；轮询客户端则在下次 `/ops` 因 `progress_rev` 变化拿到位图。当前定位为小房间协作，如要支撑几十人房间可改为增量广播。
 16. **色号图纸已移出画室，仅作导出打印版式**：第九轮起画室不再有「色号图纸视图」（`viewMode` / `.ed-viewmode` / `V` 快捷键 / `wrap.dataset.displayMode` 均已删除），画布只渲染立体拼豆、不印色号；要色号图纸请在「导出 PNG」里把版式切到「色号图纸」（默认是「豆子效果」）。导出色号仍在 `cell >= 9` 且自适应字号 `>= 6.1px` 时绘制（约 14px 格宽以下自动只留色块），大图关闭「标注色号」或提高倍率即可。若以后要求小格也显示色号，需要给色号做像素字形（点阵）而不是靠 Canvas `fillText` 缩放（PNG 导出每格最小 9px，受 3800px 单边上限约束时可能更小）。色号图纸只是导出渲染分支，`cells`、样式、封面、闪卡都不受影响。
 17. **安卓 App 未真机实测**：`mobile/` 仅通过 Metro 打包、prebuild 配置展开与 expo-doctor 检查，真机上的 WebView 导出桥（blob → base64 → 缓存 → 系统分享）、`<input type=file>` 选图、触屏手势与启动图/自适应图标观感尚未验证；本机没有 Android SDK / 模拟器，首次 `npm run run:android` 或 EAS 构建后请按 `mobile/README.md` 清单走一遍。App 是纯 WebView 壳，不内置站点，电脑关机/地址变化就打不开；安卓 9+ 默认禁止明文 HTTP，已在 `expo-build-properties` 打开 `usesCleartextTraffic`（仅适合局域网/调试，公网请上 HTTPS）。闪卡 HTML 导出后在 App 内点击会交系统浏览器或其他应用打开。`npm audit` 对 Expo 依赖链提示 3 个 moderate 告警，未处理。
 18. **局域网暴露面**：`bin\start-web-lan.bat` 与 `bin\start-collab-lan.bat` 会把 8188/8081 监听到 `0.0.0.0`（供同 Wi-Fi 手机访问），同一局域网内任何设备都能访问站点与实时服务，且无 HTTPS；公共 Wi-Fi 下不要使用，用完改回 `start.bat` / `bin\start-*.bat`（仅 127.0.0.1）。Windows 防火墙首次会弹窗要求放行。
 19. **立体拼豆的渲染开销与精灵缓存**：`pixel.js` 画豆子按格宽三档——`< 6.5px` 纯圆点、`6.5–11px` 轻量圆豆（阴影 + 高光 + 孔）、`≥ 11px` 精细立体豆（径向渐变豆身 + 柔光高光 + 孔壁/孔环受光），近景按 `${base}|${rim}|${q}`（`q` 量化到 0.5px）缓存到离屏 canvas `BEAD_SPRITES`，上限 `BEAD_SPRITE_LIMIT = 2400` 个，超出即 `clear()` 重建（换样式/换色/再缩放时会重新生成）。低端机超大面积画布高倍放大首次绘制可能有一两帧卡顿；若以后要优化，可调大上限或改为 LRU 淘汰。`flat` 样式（像素方格）现在就是普通豆子样式，不再与色号图纸联动；画布初始缩放固定 100%（不再自动放大到 22px 格宽）。
 
-20. **进度位图、错色覆盖与图纸色解耦**：`patterns.progress` 只记「这一格是否已放上豆子」，`patterns.bead_colors` 只记「这一格放上去的豆子与图纸设计色不同的颜色」（正常按图纸填对色不占项），两者都不改设计色 `cells`；画笔只放豆子/换豆子色（覆盖表），图纸改色走油漆桶，橡皮/右键点已填格是「取下豆子并清覆盖 → 露出图纸原色」，再点一次才擦设计色（`cells=-1` 的 op）。跨图纸复制/复刻/fork 默认不带进度与覆盖（新图纸打开仍是整张图纸）；`reset`（一键填满）会置进度位并清掉补全格的覆盖，撤销只还原格子与进度，**不会**清除 `auto_filled` 作弊标记。`progress` / `progress_rev` / `bead_colors` 均为 `Db::migrate()` 自动补列，老图 `progress=''`、`bead_colors=''` 即全待填/无覆盖。
+20. **进度位图、错色覆盖与图纸色解耦**：`patterns.progress` 只记「这一格是否已放上豆子」，`patterns.bead_colors` 只记「这一格放上去的豆子与图纸设计色不同的颜色」（正常按图纸填对色不占项），两者都不改设计色 `cells`；画笔只放豆子/换豆子色（覆盖表），图纸改色走油漆桶，橡皮/右键点已填格是「取下豆子并清覆盖 → 露出图纸原色」，再点一次才擦设计色（`cells=-1` 的 op）。跨图纸复制/复刻/fork 默认不带进度与覆盖（新图纸打开仍是整张图纸）；`reset`（一键完成）会置进度位并清掉补全格的覆盖，撤销还原进度与覆盖，**不会**清除 `auto_filled` 作弊标记。`progress` / `progress_rev` / `bead_colors` 均为 `Db::migrate()` 自动补列，老图 `progress=''`、`bead_colors=''` 即全待填/无覆盖。
 21. **进度写入是幂等位操作**：`/progress` 的 `set`/`clear` 是「把位设为 1/0」而非增量，重复提交/乱序到达都不会破坏最终状态（与 op_id 去重无关）；单批 ≤6000 格，大图整图填色由前端分批（`flush()` 的 BATCH）。`getOps` 仅在 `after_progress !== progress_rev` 时回传整张位图（约 2–6KB），协作轮询每 1.4s 会带 `after_progress`，未变化时不传位图。
 22. **色号显示阈值与半透明可读性**：`drawGuideCell` 在 `cell >= 9` 且计算字号 `>= 5.9px` 才画色号（约 20px 格宽以下自动省略，仅留半透明色块）；100% 缩放下 48×48 图纸色号偏细淡属预期，**放大到约 150%+ 或开「预览成品」对照**最清楚。`GUIDE_ALPHA=0.34` 是折中值（透出纸底又能分辨尚未填的半透明色）；若后续觉得太淡/太浓改这一个常量即可（`codeInkFor` 会按混色后底色自适应深浅）。小格（宽<~14px）仍靠色块与悬停条读色号。
 23. **显示开关是本机偏好**：`pindou_editor_view_v2`（`{guide,codes,grid,preview}` 默认 `true,true,true,false`）存在浏览器 `localStorage`，不随账号同步、不进房间广播；换设备/清站点数据会恢复默认。「图纸 / 色号 / 网格」只在非预览态生效；打开「预览成品」不改任何数据，只是整张按最终豆子渲染。

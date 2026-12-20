@@ -635,7 +635,7 @@ export async function renderEditor(root, ctx, rawId, query) {
           <button class="ed-away-chip" type="button" data-away-chip title="主人暂离状态" hidden></button>
           <span class="ed-sync" data-sync-state data-state="idle" title="协作连接状态"><i></i><span data-sync-text>准备同步</span></span>
           ${isOwner ? `<button class="btn btn-paper btn-sm" type="button" data-style-pick title="切换豆子 / 格子样式，生成后也能换">${icon('grid')} 豆子样式</button>` : ''}
-          <button class="btn btn-paper btn-sm ed-fill-btn" type="button" data-auto-fill title="把所有空格子一次填满（会像开作弊存档一样标记图纸）">${icon('sparkles')} 一键填满</button>
+          <button class="btn btn-paper btn-sm ed-fill-btn" type="button" data-auto-fill title="一键完成：按图纸把还没填的格子一次补上对应的豆子颜色">${icon('sparkles')} 一键完成</button>
           <div class="ed-export-wrap">
             <button class="btn btn-paper btn-sm" type="button" data-export aria-haspopup="true" aria-expanded="false">${icon('download')} 导出</button>
             <div class="ed-menu" data-export-menu hidden>
@@ -1159,25 +1159,43 @@ export async function renderEditor(root, ctx, rawId, query) {
     }
   }
 
-  /** 一键填满按钮：只读或已经填满时禁用；用过之后按钮带「作弊」态 */
-  function syncAutoFillBtn() {
-    if (!autoFillBtn) return;
-    const full = statsSnapshot.beads >= total;
-    autoFillBtn.disabled = !editable || full;
-    autoFillBtn.classList.toggle('is-cheat', !!pattern.auto_filled);
-    if (full) autoFillBtn.title = '图纸已经填满了，没有空格子需要补全';
-    else if (pattern.auto_filled) autoFillBtn.title = '这张图纸已被标记为作弊补全；如果又出现空格子，仍可再次填满';
-    else autoFillBtn.title = '把所有空格子一次填满（会像开作弊存档一样永久标记图纸、锁定纯手工成就）';
+  /** 还没按图纸填上的格子数（图纸上有设计色、但还没放豆子） */
+  function countUnfilledDesign() {
+    let n = 0;
+    for (let i = 0; i < total; i++) {
+      if (cells[i] >= 0 && !placed[i]) n++;
+    }
+    return n;
   }
 
-  /** 顶栏的作弊补全徽标（用过一键填满后永久显示） */
+  /** 「一键完成」当前为什么不能用（空串 = 可以用）；不能用时点按钮会弹出这段说明 */
+  function autoFillBlockReason() {
+    if (!editable) return readonlyText?.textContent || '当前为只读模式，不能使用「一键完成」';
+    if (statsSnapshot.beads === 0) return '空白画布没有图纸色块，没法一键完成：先画点东西，或换一张有图纸的再试';
+    if (countUnfilledDesign() === 0) return '图纸已经按图纸全部完成了，没有还需要填的格子';
+    return '';
+  }
+
+  /** 一键完成按钮：不可用时不禁用点击（点一下会说明原因），只用变淡样式提示；用过之后按钮带「作弊」态 */
+  function syncAutoFillBtn() {
+    if (!autoFillBtn) return;
+    const reason = autoFillBlockReason();
+    autoFillBtn.classList.toggle('is-blocked', !!reason);
+    autoFillBtn.setAttribute('aria-disabled', reason ? 'true' : 'false');
+    autoFillBtn.classList.toggle('is-cheat', !!pattern.auto_filled);
+    if (reason) autoFillBtn.title = `${reason}（点一下查看说明）`;
+    else if (pattern.auto_filled) autoFillBtn.title = '一键完成：按图纸把还没填的格子一次补上对应颜色（这张图纸已被标记为作弊补全，再次使用不会改变标记）';
+    else autoFillBtn.title = '一键完成：按图纸把还没填的格子一次补上对应的豆子颜色（会像开作弊存档一样永久标记图纸、锁定纯手工成就）';
+  }
+
+  /** 顶栏的作弊补全徽标（用过一键完成后永久显示） */
   function renderCheatUI() {
     const cheat = !!pattern.auto_filled;
     if (cheatChip) {
       cheatChip.hidden = !cheat;
       if (cheat) {
         const at = Number(pattern.auto_fill_at) || 0;
-        cheatChip.title = `这张图纸在${at ? ` ${fmtDate(at)} ` : '此前'}用过「一键填满」，已永久标记为作弊补全；纯手工成就已锁定，之后继续手绘、撤销或擦掉重画也不会恢复`;
+        cheatChip.title = `这张图纸在${at ? ` ${fmtDate(at)} ` : '此前'}用过「一键完成」，已永久标记为作弊补全；纯手工成就已锁定，之后继续手绘、撤销或擦掉重画也不会恢复`;
       }
     }
     syncAutoFillBtn();
@@ -2917,7 +2935,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     saveState = 'saving';
     updateSaveState();
     try {
-      // 单次改动最多 6000 条（撤销一大片「一键填满」可能上万格），按批顺序保存，避免被服务端拒绝
+      // 单次改动最多 6000 条（撤销一大片「一键完成」可能上万格），按批顺序保存，避免被服务端拒绝
       const BATCH = 6000;
       for (let off = 0; off < entries.length; off += BATCH) {
         const chunk = entries.slice(off, off + BATCH);
@@ -3224,7 +3242,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       pattern.visibility = msg.visibility;
       changed = true;
     }
-    // 一键填满的作弊补全标记（实时 reset 广播或轮询 /ops 都会带过来）
+    // 一键完成的作弊补全标记（实时 reset 广播或轮询 /ops 都会带过来）
     if (msg.auto_filled !== undefined) {
       const flag = !!msg.auto_filled;
       const at = Number(msg.auto_fill_at) || 0;
@@ -3241,8 +3259,8 @@ export async function renderEditor(root, ctx, rawId, query) {
       if (msg.revision && Number(msg.revision) > rev) rev = Number(msg.revision);
       if (msg.auto_filled && msg.filled !== undefined && msg.clientId && msg.clientId !== identity.clientId) {
         const who = msg.actor?.name || '有成员';
-        showActivity(`${who} 用「一键填满」补全了 ${fmtNum(Number(msg.filled) || 0)} 格，图纸被标记为作弊补全`);
-        toast(`${who} 使用了「一键填满」，图纸已填满并永久标记为作弊补全（纯手工成就已锁定）`, 'info', 4200);
+        showActivity(`${who} 用「一键完成」按图纸补全了 ${fmtNum(Number(msg.filled) || 0)} 格，图纸被标记为作弊补全`);
+        toast(`${who} 使用了「一键完成」，图纸已按图纸补全并永久标记为作弊补全（纯手工成就已锁定）`, 'info', 4200);
       }
     }
     if (msg.cell_style !== undefined) {
@@ -3910,9 +3928,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     return { ...pattern, width: W, height: H, cells: merged };
   }
 
-  /* ----------------------------- 一键填满（作弊补全） ----------------------------- */
+  /* ----------------------------- 一键完成（作弊补全） ----------------------------- */
 
-  /** 一键填满前先把还没落库的本地改动保存好，避免「刚画的几格」被覆盖或漏算 */
+  /** 一键完成前先把还没落库的本地改动保存好，避免「刚画的几格」被覆盖或漏算 */
   async function settlePendingBeforeFill() {
     if (!pending.size && !pendingMarks.size && !pendingTints.size) return true;
     if (saveTimer) {
@@ -3927,8 +3945,14 @@ export async function renderEditor(root, ctx, rawId, query) {
     return !pending.size && !pendingMarks.size && !pendingTints.size && !saving;
   }
 
+  /**
+   * 应用服务端「一键完成」结果：设计色 cells 不变，按图纸把没填的格子标为已填并清掉错色覆盖；
+   * before 传入操作前的 { cells, placed, beadColors } 快照，用来记一步可撤销的「填上豆子 + 清错色」记录。
+   */
   function applyAutoFillResult(res, before, self = false) {
-    const prev = Array.isArray(before) ? before : cells.slice();
+    const prevPlaced = before?.placed instanceof Uint8Array ? before.placed : placed.slice();
+    const prevOverrides = before?.beadColors instanceof Map ? before.beadColors : new Map(beadColors);
+    const prevCells = Array.isArray(before?.cells) ? before.cells : cells.slice();
     if (Array.isArray(res.cells)) {
       for (let i = 0; i < total; i++) {
         const v = Number(res.cells[i]);
@@ -3939,7 +3963,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     pendingMarks.clear();
     pendingTints.clear();
     if (res.progress !== undefined) {
-      // 一键填满补出来的格子服务端已标记为已填色，画布上直接显示成拼好的豆子
+      // 一键完成补出来的格子服务端已标记为已填色，画布上按图纸对应颜色显示成拼好的豆子
       progressRev = Math.max(progressRev, Number(res.progress_rev) || 0);
       placed = decodeProgressBits(String(res.progress), total);
     }
@@ -3961,18 +3985,30 @@ export async function renderEditor(root, ctx, rawId, query) {
     lastSavedAt = pattern.updated_at || lastSavedAt;
     if (pattern.cover) pattern.cover = pattern.cover.replace(/v=\d+/, `v=${rev}`);
 
-    // 记成可撤销的一步：撤销只会还原格子，作弊标记与已锁定的成就不受撤销影响
-    const ops = [];
+    // 记成可撤销的一步：撤销只还原「这些格子重新变回没填 + 错色覆盖恢复」，作弊标记与已锁定的成就不受撤销影响
+    const marks = [];
+    const tints = [];
     for (let i = 0; i < total; i++) {
-      if (prev[i] !== cells[i]) ops.push([i, prev[i] === undefined ? -1 : prev[i], cells[i]]);
+      const wasPlaced = prevPlaced[i] ? 1 : 0;
+      const nowPlaced = placed[i] ? 1 : 0;
+      if (wasPlaced !== nowPlaced) marks.push([i, wasPlaced, nowPlaced]);
+      const wasTint = prevOverrides.has(i) ? prevOverrides.get(i) : -1;
+      const nowTint = beadColors.has(i) ? beadColors.get(i) : -1;
+      if (wasTint !== nowTint) tints.push([i, wasTint, nowTint]);
     }
-    if (ops.length) {
+    const changedCells = [];
+    for (let i = 0; i < total; i++) {
+      if (prevCells[i] !== cells[i]) changedCells.push(i);
+    }
+    if (marks.length || tints.length || changedCells.length) {
       stepSeq++;
       undoStack.push({
         seq: stepSeq,
         at: Date.now(),
-        ops,
-        summary: `一键填满 · 补全 ${fmtNum(ops.length)} 格（作弊补全）`,
+        ops: changedCells.map((i) => [i, prevCells[i] === undefined ? -1 : prevCells[i], cells[i]]),
+        marks,
+        tints,
+        summary: `一键完成 · 按图纸补全 ${fmtNum(filled)} 格（作弊补全）`,
       });
       if (undoStack.length > MAX_UNDO) undoStack.shift();
       redoStack.length = 0;
@@ -3985,117 +4021,64 @@ export async function renderEditor(root, ctx, rawId, query) {
     refreshStats();
     refreshMetaUI();
     if (self) {
-      toast(`已补全 ${fmtNum(filled)} 格，图纸被永久标记为「作弊补全」，纯手工成就已锁定`, 'info', 4600);
+      toast(`已按图纸补全 ${fmtNum(filled)} 格，图纸被永久标记为「作弊补全」，纯手工成就已锁定`, 'info', 4600);
     }
   }
 
   function openAutoFillDialog() {
     if (!editable) {
-      toast(readonlyText?.textContent || '当前为只读模式，不能修改图纸', 'info', 2800);
+      toast(readonlyText?.textContent || '当前为只读模式，不能使用「一键完成」', 'info', 3000);
       return;
     }
-    const blanks = total - statsSnapshot.beads;
-    if (blanks <= 0) {
-      toast('图纸已经填满了，没有空格子需要补全', 'info', 2600);
+    if (statsSnapshot.beads === 0) {
+      toast('空白画布没有图纸色块，没法一键完成：先画点东西，或换一张有图纸的再试', 'info', 3400);
       return;
     }
-    if (!palette.length) {
-      toast('调色板还没准备好，稍后再试', 'error');
+    const remain = countUnfilledDesign();
+    if (remain <= 0) {
+      toast('图纸已经按图纸全部完成了，没有还需要填的格子', 'info', 2800);
       return;
     }
-    const hasInk = statsSnapshot.beads > 0;
-    let mode = 'color';
-    let fillColor = Number.isInteger(tool.color) && palette[tool.color] ? tool.color : 0;
-    const pct = Math.round((statsSnapshot.beads / total) * 100);
-    const preview = (i) => {
-      const c = palette[i] || {};
-      return { code: c.code || '?', series: c.series_name || '' };
-    };
-    let cur = preview(fillColor);
+    const done = Math.max(0, statsSnapshot.beads - remain);
+    const pct = Math.round((done / statsSnapshot.beads) * 100);
     openModal({
       className: 'modal-png modal-autofill',
       content: `<div class="export-dialog fill-dialog">
-        <span class="hand-tag">AUTO FILL · CHEAT SAVE</span>
-        <h3>一键填满成品</h3>
-        <p>《${esc(pattern.title || '未命名图纸')}》现在有 <b>${fmtNum(blanks)}</b> 个空格子（已涂 ${pct}%）。选一种补全方式，把所有空格子一次填上颜色。</p>
-        <div class="export-options" data-fill-modes>
-          <label class="export-opt is-active" data-fill-mode="color">
-            <input type="radio" name="fill-mode" value="color" checked>
-            <div><b>统一颜色填满</b><small>用下面选中的豆子颜色，把所有空格子全部铺满，简单直接。</small></div>
-          </label>
-          <label class="export-opt" data-fill-mode="nearest" ${hasInk ? '' : 'aria-disabled="true"'}>
-            <input type="radio" name="fill-mode" value="nearest" ${hasInk ? '' : 'disabled'}>
-            <div><b>智能补全（就近扩散）</b><small>${hasInk ? '让已有豆子的颜色向周围空格子扩散，像把图案自动补完整，适合只画了主体轮廓的图纸。' : '图纸还是全空的，先画几颗豆子才能就近扩散。'}</small></div>
-          </label>
-        </div>
-        <div class="fill-color-box" data-fill-color-box>
-          <div class="fill-color-head"><span>填满用的豆子颜色</span><b data-fill-color-label>${esc(cur.code)} <small>${esc(cur.series)}</small></b></div>
-          <div class="fill-colors" data-fill-colors>
-            ${palette.map((c, i) => `<button type="button" class="fill-color-dot ${i === fillColor ? 'is-active' : ''}" data-fill-color="${i}" style="--dot:${esc(c.hex)}" title="${esc(c.code)} · ${esc(c.series_name || '')}" aria-label="选用 ${esc(c.code)}"></button>`).join('')}
-          </div>
-        </div>
+        <span class="hand-tag">ONE-CLICK FINISH · CHEAT SAVE</span>
+        <h3>一键完成</h3>
+        <p>《${esc(pattern.title || '未命名图纸')}》按图纸还有 <b>${fmtNum(remain)}</b> 个格子没填（已完成 ${pct}%）。确认后会<b>按图纸把每个没填的格子补上它对应的豆子颜色</b>，不会改图纸原本的设计色；已经填好的格子（包括放错颜色的豆子）保持不动。</p>
         <div class="fill-warn" role="alert">${icon('alert')}<div><b>像 Minecraft 开作弊的存档一样：用了就无法回头</b><p>确认后这张图纸会<b>永久标记为「作弊补全」</b>，「纯手工成就」立刻锁定且<span>无法恢复</span>——之后继续手绘、撤销或擦掉重画，标记都不会消失；复制、复刻或分享出去的图纸也会带着这个标记。</p></div></div>
         <div class="adm-form-actions" style="margin-top:2px">
           <button class="btn btn-paper" type="button" data-fill-cancel>再想想</button>
-          <button class="btn btn-danger" type="button" data-fill-go>${icon('sparkles')} 确认填满并标记作弊存档</button>
+          <button class="btn btn-danger" type="button" data-fill-go>${icon('sparkles')} 确认一键完成并标记作弊存档</button>
         </div>
       </div>`,
       onMount(body, m) {
-        const colorBox = body.querySelector('[data-fill-color-box]');
-        const colorLabel = body.querySelector('[data-fill-color-label]');
         const goBtn = body.querySelector('[data-fill-go]');
-        body.querySelectorAll('[data-fill-mode]').forEach((opt) => {
-          opt.addEventListener('click', () => {
-            const next = opt.dataset.fillMode === 'nearest' ? 'nearest' : 'color';
-            if (next === 'nearest' && !hasInk) {
-              toast('图纸还是全空的，先画几颗豆子才能就近扩散', 'info', 2400);
-              return;
-            }
-            mode = next;
-            body.querySelectorAll('[data-fill-mode]').forEach((o) => o.classList.toggle('is-active', o === opt));
-            const radio = opt.querySelector('input[type="radio"]');
-            if (radio) radio.checked = true;
-            if (colorBox) colorBox.hidden = mode !== 'color';
-          });
-        });
-        body.querySelectorAll('[data-fill-color]').forEach((dot) => {
-          dot.addEventListener('click', () => {
-            const idx = Number(dot.dataset.fillColor);
-            if (!palette[idx]) return;
-            fillColor = idx;
-            cur = preview(fillColor);
-            body.querySelectorAll('[data-fill-color]').forEach((d) => d.classList.toggle('is-active', d === dot));
-            if (colorLabel) colorLabel.innerHTML = `${esc(cur.code)} <small>${esc(cur.series)}</small>`;
-          });
-        });
         body.querySelector('[data-fill-cancel]')?.addEventListener('click', () => m.close());
         goBtn?.addEventListener('click', async () => {
           if (goBtn.dataset.busy) return;
           goBtn.dataset.busy = '1';
           goBtn.disabled = true;
           const oldHtml = goBtn.innerHTML;
-          goBtn.innerHTML = `${icon('refresh')} 正在填满…`;
+          goBtn.innerHTML = `${icon('refresh')} 正在按图纸完成…`;
           try {
             const settled = await settlePendingBeforeFill();
             if (!settled) throw new Error('刚才的改动还没保存好，等一秒再试一次');
-            const before = cells.slice();
-            const payload = { mode, ...authBody() };
-            if (mode === 'color') payload.color = fillColor;
-            const res = await api(`/patterns/${id}/auto-fill`, { method: 'POST', body: payload });
+            const before = { cells: cells.slice(), placed: placed.slice(), beadColors: new Map(beadColors) };
+            const res = await api(`/patterns/${id}/auto-fill`, { method: 'POST', body: { ...authBody() } });
             applyAutoFillResult(res, before, true);
             m.close();
           } catch (err) {
             const code = err?.code || '';
-            if (code === 'already_full') {
+            if (code === 'already_done' || code === 'no_design') {
               m.close();
               refreshStats();
               refreshMetaUI();
-              toast(err.message || '图纸已经填满了，没有空格子需要补全', 'info', 2800);
+              toast(err.message || '没有需要完成的格子', 'info', 3200);
               return;
             }
-            if (code === 'empty_canvas') {
-              toast(err.message || '图纸还是全空的，先画几颗豆子，或改用统一颜色填满', 'info', 3000);
-            } else if (code === 'frozen') {
+            if (code === 'frozen') {
               m.close();
               frozen = true;
               pattern.collab_frozen = true;
@@ -4114,7 +4097,7 @@ export async function renderEditor(root, ctx, rawId, query) {
               toast(err.message || '当前没有修改权限，图纸已切换为只读', 'error', 3200);
               return;
             } else {
-              toast(err?.message || '一键填满没有成功，请再试一次', 'error', 3200);
+              toast(err?.message || '一键完成没有成功，请再试一次', 'error', 3200);
             }
             delete goBtn.dataset.busy;
             goBtn.disabled = false;
@@ -4298,11 +4281,18 @@ export async function renderEditor(root, ctx, rawId, query) {
   $('[data-export-png]', $root)?.addEventListener('click', openPngDialog);
   $('[data-export-json]', $root)?.addEventListener('click', exportJson);
   $('[data-export-copy]', $root)?.addEventListener('click', copyColorList);
-  autoFillBtn?.addEventListener('click', openAutoFillDialog);
+  autoFillBtn?.addEventListener('click', () => {
+    const reason = autoFillBlockReason();
+    if (reason) {
+      toast(reason, 'info', 3400);
+      return;
+    }
+    openAutoFillDialog();
+  });
   cheatChip?.addEventListener('click', () => {
     if (!pattern.auto_filled) return;
     const at = Number(pattern.auto_fill_at) || 0;
-    toast(`这张图纸在${at ? ` ${fmtDate(at)} ` : '此前'}用过「一键填满」，被永久标记为作弊补全；纯手工成就已锁定，之后继续画也不会恢复`, 'info', 4600);
+    toast(`这张图纸在${at ? ` ${fmtDate(at)} ` : '此前'}用过「一键完成」，被永久标记为作弊补全；纯手工成就已锁定，之后继续画也不会恢复`, 'info', 4600);
   });
 
   $$('.tool-btn[data-tool]', $root).forEach((btn) => {

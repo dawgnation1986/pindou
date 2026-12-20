@@ -544,7 +544,7 @@ final class Admin
                 'forks' => (int) $p['forks'],
                 'visibility' => $p['visibility'],
                 'collab_enabled' => (int) $p['collab_enabled'] === 1,
-                // 作弊补全：用过「一键填满」或管理员手动标记后为 true
+                // 作弊补全：用过「一键完成」或管理员手动标记后为 true
                 'auto_filled' => (int) ($p['auto_filled'] ?? 0) === 1,
                 'auto_fill_at' => (int) ($p['auto_fill_at'] ?? 0),
                 'revision' => (int) $p['revision'],
