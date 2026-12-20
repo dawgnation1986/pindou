@@ -26,6 +26,8 @@ return [
     'ws_port' => (int) (getenv('PINDOU_WS_PORT') ?: 8081),
     // 部署到反向代理后可显式指定对外 WebSocket 地址，例如 wss://pindou.example.com/ws
     'ws_public_url' => getenv('PINDOU_WS_URL') ?: '',
+    // HTTPS 反向代理 / 隧道（如 Cloudflare Tunnel）下自动改用同源 wss://域名/ws；设为 0 可关闭
+    'ws_same_origin' => getenv('PINDOU_WS_SAME_ORIGIN') !== '0',
 
     // 配额限制
     'quota_bytes' => 100 * 1024 * 1024,

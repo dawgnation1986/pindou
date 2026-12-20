@@ -282,9 +282,14 @@ final class App
             return $configured;
         }
         $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-        $host = (string) ($_SERVER['HTTP_HOST'] ?? (self::config('host') . ':' . self::config('port')));
-        $host = preg_replace('/:\d+$/', '', $host) ?: '127.0.0.1';
+            || (strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
+        $hostHeader = (string) ($_SERVER['HTTP_HOST'] ?? (self::config('host') . ':' . self::config('port')));
+        $host = preg_replace('/:\d+$/', '', $hostHeader) ?: '127.0.0.1';
+        // 通过 HTTPS 反向代理 / 隧道（如 Cloudflare Tunnel）访问时，走同源 wss://host/ws：
+        // 由隧道把 /ws 升级请求转发给实时协作服务；若代理只转普通 HTTP，前端会自动降级为轮询。
+        if ($https && self::config('ws_same_origin', true)) {
+            return 'wss://' . $host . '/ws';
+        }
         $scheme = $https ? 'wss' : 'ws';
         return $scheme . '://' . $host . ':' . (int) self::config('ws_port') . '/ws';
     }

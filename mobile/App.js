@@ -7,6 +7,7 @@ import {
   Linking,
   Platform,
   Pressable,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
@@ -22,6 +23,8 @@ import * as Sharing from 'expo-sharing';
 import * as SplashScreen from 'expo-splash-screen';
 
 const STORAGE_KEY = 'pindou.baseUrl';
+const HISTORY_KEY = 'pindou.baseUrlHistory';
+const MAX_HISTORY = 6;
 const COLOR = {
   paper: '#FBF2E3',
   card: '#FFF9EF',
@@ -39,7 +42,13 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 function normalizeBaseUrl(raw) {
   let text = String(raw || '').trim();
   if (!text) return '';
-  if (!/^https?:\/\//i.test(text)) text = `http://${text}`;
+  if (!/^https?:\/\//i.test(text)) {
+    // 没写协议时：本机 / 局域网 IP / 带端口的按 http，其它域名（如 xxx.trycloudflare.com）默认 https
+    const lower = text.toLowerCase();
+    const looksLocal =
+      /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\])/.test(lower) || /:\d+(\/|$)/.test(lower);
+    text = `${looksLocal ? 'http' : 'https'}://${text}`;
+  }
   text = text.replace(/\s+/g, '');
   try {
     const parsed = new URL(text);
@@ -49,6 +58,38 @@ function normalizeBaseUrl(raw) {
   } catch (err) {
     return '';
   }
+}
+
+/** 测试地址是不是能连上的豆纸铺（请求 /api/health，带超时） */
+async function probeServer(base, timeoutMs = 7000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const started = Date.now();
+  try {
+    const res = await fetch(`${base}/api/health`, {
+      headers: { Accept: 'application/json' },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return { ok: false, message: `服务器返回 HTTP ${res.status}` };
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok !== true) return { ok: false, message: '这个地址有响应，但不像是豆纸铺' };
+    return { ok: true, ms: Date.now() - started };
+  } catch (err) {
+    const aborted = err && (err.name === 'AbortError' || String(err.message || '').includes('abort'));
+    return { ok: false, message: aborted ? '连接超时，请检查地址或网络' : '连不上，请检查地址、服务是否启动或网络' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readHistory() {
+  return AsyncStorage.getItem(HISTORY_KEY)
+    .then((raw) => {
+      const arr = JSON.parse(raw || '[]');
+      if (!Array.isArray(arr)) return [];
+      return arr.map((x) => normalizeBaseUrl(x)).filter(Boolean).slice(0, MAX_HISTORY);
+    })
+    .catch(() => []);
 }
 
 function hostOf(url) {
@@ -143,45 +184,84 @@ const DOWNLOAD_BRIDGE = `
 true;
 `;
 
-function SetupScreen({ initialUrl, canCancel, error, onSubmit, onCancel }) {
+function SetupScreen({ initialUrl, canCancel, error, history, onSubmit, onCancel }) {
   const [draft, setDraft] = useState(initialUrl || '');
   const [formError, setFormError] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [probe, setProbe] = useState(null);
+  const [forceOpen, setForceOpen] = useState('');
+  const aliveRef = useRef(true);
 
-  const submit = () => {
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const changeDraft = (text) => {
+    setDraft(text);
+    setForceOpen('');
+    setProbe(null);
+    if (formError) setFormError('');
+  };
+
+  const submit = async () => {
+    if (testing) return;
     const normalized = normalizeBaseUrl(draft);
     if (!normalized) {
-      setFormError('地址格式不对，例如 http://192.168.1.5:8188');
+      setFormError('地址格式不对，例如 http://192.168.1.5:8188 或 https://xxxx.trycloudflare.com');
+      return;
+    }
+    // 刚测试失败过、用户坚持要打开：不再重复测试
+    if (forceOpen && forceOpen === normalized) {
+      onSubmit(normalized);
       return;
     }
     setFormError('');
-    onSubmit(normalized);
+    setProbe(null);
+    setTesting(true);
+    const result = await probeServer(normalized);
+    if (!aliveRef.current) return;
+    setTesting(false);
+    if (result.ok) {
+      setProbe({ kind: 'ok', text: `连接成功 · 用时 ${result.ms} ms，正在打开…` });
+      onSubmit(normalized);
+    } else {
+      setForceOpen(normalized);
+      setProbe({ kind: 'bad', text: `${result.message}。确认要继续的话，再点一次「仍然打开」。` });
+    }
   };
+
+  const primaryLabel = testing ? '正在测试连接…' : forceOpen ? '仍然打开这个地址' : '测试并打开';
 
   return (
     <KeyboardAvoidingView
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.setupWrap}>
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={styles.setupWrap}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.brandRow}>
           <View style={styles.brandDot} />
           <Text style={styles.brandTitle}>豆纸铺</Text>
         </View>
         <Text style={styles.setupLead}>把喜欢的瞬间拼成一颗一颗的小确幸</Text>
         <Text style={styles.setupDesc}>
-          豆纸铺是自托管的拼豆网站。先在电脑上启动服务（bin/start-web.bat），
-          手机和电脑连同一个 Wi-Fi，再填电脑的局域网地址，例如 http://192.168.1.5:8188；
-          如果已经部署到线上，就填 https:// 开头的域名。
+          豆纸铺是自托管的拼豆网站。先在电脑上启动服务（start.bat 或 start-pdou.bat），
+          手机和电脑连同一个 Wi-Fi，可以填电脑的局域网地址，例如 http://192.168.1.5:8188；
+          在外面测试就运行电脑上的 start-tunnel.bat，把生成的 https://xxxx.trycloudflare.com
+          地址填到这里。点「测试并打开」会先检查能不能连上。
         </Text>
 
-        <Text style={styles.fieldLabel}>豆纸铺地址</Text>
+        <Text style={styles.fieldLabel}>豆纸铺地址（随时可以更换）</Text>
         <TextInput
           value={draft}
-          onChangeText={(text) => {
-            setDraft(text);
-            if (formError) setFormError('');
-          }}
-          placeholder="http://192.168.1.5:8188"
+          onChangeText={changeDraft}
+          placeholder="https://xxxx.trycloudflare.com"
           placeholderTextColor="rgba(63, 42, 29, 0.35)"
           autoCapitalize="none"
           autoCorrect={false}
@@ -193,15 +273,50 @@ function SetupScreen({ initialUrl, canCancel, error, onSubmit, onCancel }) {
         />
         {error || formError ? (
           <Text style={styles.errorText}>{formError || error}</Text>
+        ) : probe ? (
+          <Text style={probe.kind === 'ok' ? styles.hintOk : styles.errorText}>{probe.text}</Text>
         ) : (
-          <Text style={styles.hintText}>地址会记在手机上，下次打开直接进入画布。</Text>
+          <Text style={styles.hintText}>
+            地址会记在手机上，下次打开直接进入画布；换了新地址（比如隧道重启后）在右上角「地址」里改就行。
+          </Text>
         )}
+
+        {Array.isArray(history) && history.length > 0 ? (
+          <View style={styles.historyWrap}>
+            <Text style={styles.historyLabel}>用过的地址（点一下填入）</Text>
+            <View style={styles.historyChips}>
+              {history.map((item) => {
+                const active = normalizeBaseUrl(draft) === item;
+                return (
+                  <Pressable
+                    key={item}
+                    onPress={() => changeDraft(item)}
+                    style={({ pressed }) => [
+                      styles.historyChip,
+                      active && styles.historyChipActive,
+                      pressed && styles.historyChipPressed,
+                    ]}
+                  >
+                    <Text style={[styles.historyChipText, active && styles.historyChipTextActive]} numberOfLines={1}>
+                      {hostOf(item)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
         <Pressable
           onPress={submit}
-          style={({ pressed }) => [styles.primaryBtn, pressed && styles.primaryBtnPressed]}
+          disabled={testing}
+          style={({ pressed }) => [
+            styles.primaryBtn,
+            pressed && styles.primaryBtnPressed,
+            testing && styles.primaryBtnDisabled,
+          ]}
         >
-          <Text style={styles.primaryBtnText}>打开豆纸铺</Text>
+          <Text style={styles.primaryBtnText}>{primaryLabel}</Text>
         </Pressable>
         {canCancel ? (
           <Pressable onPress={onCancel} style={styles.ghostBtn}>
@@ -209,7 +324,7 @@ function SetupScreen({ initialUrl, canCancel, error, onSubmit, onCancel }) {
           </Pressable>
         ) : null}
         <Text style={styles.setupFoot}>豆纸铺 · 色号图纸与豆子效果，拼豆为主，图纸为辅</Text>
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
@@ -217,6 +332,7 @@ function SetupScreen({ initialUrl, canCancel, error, onSubmit, onCancel }) {
 function MainApp() {
   const [hydrated, setHydrated] = useState(false);
   const [baseUrl, setBaseUrl] = useState('');
+  const [history, setHistory] = useState([]);
   const [showSetup, setShowSetup] = useState(false);
   const [webKey, setWebKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -228,8 +344,16 @@ function MainApp() {
     let alive = true;
     (async () => {
       try {
-        const saved = normalizeBaseUrl(await AsyncStorage.getItem(STORAGE_KEY));
-        if (alive && saved) setBaseUrl(saved);
+        const [savedRaw, hist] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
+          readHistory(),
+        ]);
+        const saved = normalizeBaseUrl(savedRaw);
+        if (alive) {
+          if (saved) setBaseUrl(saved);
+          const merged = saved ? [saved, ...hist.filter((x) => x !== saved)].slice(0, MAX_HISTORY) : hist;
+          setHistory(merged);
+        }
       } catch (err) {
         // 忽略读取失败，交给用户手动填地址
       } finally {
@@ -277,6 +401,11 @@ function MainApp() {
     } catch (err) {
       // 存不下也不拦着使用
     }
+    setHistory((prev) => {
+      const next = [normalized, ...prev.filter((x) => x !== normalized)].slice(0, MAX_HISTORY);
+      AsyncStorage.setItem(HISTORY_KEY, JSON.stringify(next)).catch(() => {});
+      return next;
+    });
     setBaseUrl(normalized);
     setShowSetup(false);
     setLoadError('');
@@ -361,6 +490,7 @@ function MainApp() {
         initialUrl={baseUrl}
         canCancel={Boolean(baseUrl)}
         error={loadError}
+        history={history}
         onSubmit={saveBaseUrl}
         onCancel={() => setShowSetup(false)}
       />
@@ -391,9 +521,10 @@ function MainApp() {
           <Pressable
             onPress={() => setShowSetup(true)}
             hitSlop={8}
+            accessibilityLabel="更换豆纸铺地址"
             style={({ pressed }) => [styles.toolBtn, pressed && styles.toolBtnPressed]}
           >
-            <Text style={styles.toolBtnText}>地址</Text>
+            <Text style={styles.toolBtnText}>更换地址</Text>
           </Pressable>
         </View>
       </View>
@@ -445,7 +576,7 @@ function MainApp() {
               <Text style={styles.errorUrl} numberOfLines={2}>{baseUrl}</Text>
               <Text style={styles.errorBody}>
                 {loadError}
-                {'\n'}请确认电脑上的豆纸铺服务已启动，手机和电脑在同一个 Wi-Fi，地址和端口没填错。
+                {'\n'}请确认电脑上的豆纸铺服务已启动、手机能访问这个地址（局域网 IP 或 start-tunnel.bat 生成的 https 隧道地址），也可以点下面的按钮换一个地址。
               </Text>
               <Pressable
                 onPress={reload}
@@ -454,7 +585,7 @@ function MainApp() {
                 <Text style={styles.primaryBtnText}>重试</Text>
               </Pressable>
               <Pressable onPress={() => setShowSetup(true)} style={styles.ghostBtn}>
-                <Text style={styles.ghostBtnText}>换个地址</Text>
+                <Text style={styles.ghostBtnText}>更换地址</Text>
               </Pressable>
             </View>
           </View>
@@ -480,7 +611,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   boot: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: COLOR.paper },
 
-  setupWrap: { flex: 1, justifyContent: 'center', paddingHorizontal: 26, paddingBottom: 18 },
+  setupWrap: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 26, paddingVertical: 28 },
   brandRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
   brandDot: {
     width: 26, height: 26, borderRadius: 13, backgroundColor: COLOR.accent,
@@ -495,12 +626,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: COLOR.ink,
   },
   hintText: { fontSize: 12.5, color: COLOR.inkSoft, marginTop: 8, lineHeight: 18 },
+  hintOk: { fontSize: 12.5, color: '#3E7A3E', marginTop: 8, lineHeight: 18, fontWeight: '700' },
   errorText: { fontSize: 12.5, color: COLOR.danger, marginTop: 8, lineHeight: 18 },
+  historyWrap: { marginTop: 14 },
+  historyLabel: { fontSize: 11.5, fontWeight: '700', color: COLOR.inkSoft, marginBottom: 6 },
+  historyChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  historyChip: {
+    paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999,
+    borderWidth: 1.5, borderColor: COLOR.line, backgroundColor: COLOR.card, maxWidth: '100%',
+  },
+  historyChipActive: { borderColor: COLOR.ink, backgroundColor: '#F6E7D6' },
+  historyChipPressed: { opacity: 0.7 },
+  historyChipText: { fontSize: 12, fontWeight: '600', color: COLOR.inkSoft },
+  historyChipTextActive: { color: COLOR.ink, fontWeight: '800' },
   primaryBtn: {
     marginTop: 22, backgroundColor: COLOR.ink, borderRadius: 14, paddingVertical: 14,
     alignItems: 'center', borderWidth: 2, borderColor: COLOR.ink,
   },
   primaryBtnPressed: { backgroundColor: COLOR.accentDark, borderColor: COLOR.accentDark },
+  primaryBtnDisabled: { opacity: 0.6 },
   primaryBtnText: { color: COLOR.card, fontSize: 16, fontWeight: '800', letterSpacing: 1 },
   ghostBtn: { marginTop: 10, paddingVertical: 12, alignItems: 'center' },
   ghostBtnText: { color: COLOR.inkSoft, fontSize: 14.5, fontWeight: '600' },

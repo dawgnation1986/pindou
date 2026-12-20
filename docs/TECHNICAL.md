@@ -896,4 +896,31 @@ php -S 127.0.0.1:8098 -t D:\Pdou\public D:\Pdou\public\router.php
   - 正式库修复：图纸 29（像素小橘猫 · 复刻）复刻自图纸 5，比对确认 idx 972 / 1020 原设计均为 F18，被旧画笔误写为 A6；用一次性脚本（事务 + 标准 op 记录 + 重建封面 + `Realtime::publish` 通知）还原为 `[[972,154],[1020,154]]` 并将两格进度位清零、`progress_rev 15→16`、`revision 7→8`、`placed=117`；正式库其余图纸未动。
 - **注意**：此补丁后画笔不再改设计色，想改图纸本身的颜色请用**油漆桶**（整片改色）；错色豆子若想「变回正确颜色」可选中图纸色再点该格（或右键取下再按图纸色放上）。终端验证临时脚本、隔离副本与 Chrome profile 已清理，正式 8188/8081 全程运行。
 
+---
+
+## 21. 第十一轮：画室形状 / 对称工具 + 单端口隧道 + App 更换地址
+
+### 21.1 画室工具增强（`editor.js` / `ui.js` / `styles.css`）
+
+- **新增工具**：左侧 `.ed-tools` 在画笔 (B) / 橡皮 (E) / 吸管 (I) / 填充 (G) / 拖动 (H) 之后新增 **直线 (L)** `data-tool="line"`、**矩形 (R)** `data-tool="rect"`、**实心椭圆/圆形 (C)** `data-tool="ellipse"`，以及开关型按钮 **镜像对称 (M)** `data-mirror-toggle`（不占当前工具）。`ui.js` 的 `ICONS` 新增 `line / rect / ellipse / mirror` 四个线性图标；`.tool-btn.tool-toggle.is-on` 用焦糖色 `var(--caramel)` 高亮以区别「当前选中的画具」（深墨色）。`setTool()` 白名单加入三种形状工具，`cursorForTool()` 统一光标。
+- **形状工具状态机**：`pointerdown` 在格内时只创建 `stroke.shape = { kind, x0, y0, x1, y1 }`，不立刻落笔；`pointermove` 更新终点的同时 `requestDraw()`，`draw()` 末尾按 `shapeCellList(shape)` 逐格铺 `globalAlpha 0.48` 的当前色（橡皮/右键为莓果红）圆角预览并画虚线外框（直线画对角线，矩形/椭圆画外接框）；`pointerup` 的 `endStroke()` 先按最终形状对每格调用 `paintAt(i, erase)` 再走原有记录数组汇总，整条线 / 矩形 / 椭圆合成**一步**撤销记录（错色覆盖、`marks`、`tints`、摘要、协作广播全部沿用）。右键拖动即形状橡皮（区域内逐格取下豆子并清覆盖）。
+- **形状栅格化**：`lineCells()` Bresenham 整数直线；`rectCells()` 实心矩形；`ellipseCells()` 以每格中心相对外接矩形中心做椭圆方程 `((x+0.5-cx)/rx)² + ((y+0.5-cy)/ry)² ≤ 1`（`rx=bw/2, ry=bh/2`）逐行扫描，6×6 外接框得 32 格。
+- **镜像对称**：`viewPrefs.mirror ∈ {off,h,v,hv}`（存入 `localStorage['pindou_editor_view_v2']`，默认 `off`，`loadViewPrefs()` 校验合法值）；`mirrorPoints(ix,iy)` 按 `W-1-ix` / `H-1-iy` 展开（中心轴自动去重）；`paintMirrored()` 供画笔/橡皮与自由拖动使用；形状在 `shapeCellList()` 里展开并 Set 去重；`drawMirrorGuides()` 在对称轴位置画 `rgba(226,121,63,0.82)` 虚线；`cycleMirror()` 按 关 → 左右 → 上下 → 四向 循环、写偏好、`toast` 提示，`applyMirrorUI()` 同步按钮文本（对称 / 左右 / 上下 / 四向）、`is-on` + `aria-pressed` 与 title；`updateHoverInfo()` 在无悬停时提示当前对称状态。油漆桶与吸管不做对称。
+- **快捷键**：`l / r / c / m`（不与已有 `b/e/i/g/h`、`+/-/0/[ ]`、Ctrl+Z/Y 冲突）；阶段提示条文案更新为「按住拖动填色 · 直线 L / 矩形 R / 圆形 C · 对称 M · 滚轮缩放 · 右键取下」。
+
+### 21.2 HTTPS 反向代理 / 隧道下的同源 WebSocket
+
+- `App::wsUrl()`：`ws_public_url` 仍然最优先；其次当 `HTTPS` 或 `X-Forwarded-Proto: https` 且配置 `ws_same_origin`（默认 `true`，环境变量 `PINDOU_WS_SAME_ORIGIN=0` 可关闭）时返回 `wss://<HTTP_HOST 去掉端口>/ws`，否则保持旧行为 `ws(s)://host:ws_port/ws`。这样 Cloudflare Tunnel 等只暴露一个端口的反向代理也能实时协作；若代理不转 WebSocket，`collab.js` 依旧自动降级为 1.4 秒轮询。
+- `Auth::setCookie()`：`secure` 判定增加 `X-Forwarded-Proto: https`，隧道 HTTPS 下登录 Cookie 带 Secure。
+- `bin/tunnel-proxy.mjs`（Node 内置 `http`/`net`，无第三方依赖）：监听 `127.0.0.1:8190`（`TUNNEL_PROXY_PORT` 可改）；普通 HTTP 请求流式转发到 `127.0.0.1:8188`（保留原始 `Host`，追加 `X-Forwarded-For` / `X-Real-IP`）；`upgrade` 请求中 `/ws` 开头的原始升级请求按字节转发到 `127.0.0.1:8081`（保留 `Sec-WebSocket-*` 等头）。`start-tunnel.bat` 负责起代理最小化窗口 + 设置 `TMP/TEMP/HOME` 到 `.cache\`（不写系统盘）+ 查找 `cloudflared.exe` + 运行 `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8190`；日志中打印的 `https://xxxx.trycloudflare.com` 即为临时入口（每次重启都变）。
+- **验证**：隔离/正式环境实测 `curl https://<隧道>/api/health` 200、`/api/config` 返回 `ws_url=wss://<隧道>/ws`、Node 22 全局 `WebSocket` 连接 `wss://<隧道>/ws` 成功 open 并收到 `{"type":"error","error":"ticket_invalid"}`（证明 HTTP 与 WebSocket 升级均穿过隧道与代理）；本地 `http://127.0.0.1:8190/api/health` 正常；本地直连 `http://127.0.0.1:8188/api/config` 仍返回 `ws://127.0.0.1:8081/ws`（不影响局域网/本机）。
+
+### 21.3 安卓 App 地址更换增强（`mobile/App.js`）
+
+- `normalizeBaseUrl()`：未写协议时，本机 / 内网 IP（`localhost` / `127.` / `10.` / `192.168.` / `172.16-31.` / `[::1]`）或带 `:端口` 的地址补 `http://`，其余域名（如 `xxxx.trycloudflare.com`）补 `https://`；仍会去掉多余空白与尾部 `/`。
+- `probeServer(base, timeoutMs=7000)`：请求 `${base}/api/health`（AbortController 超时），校验 `{ok:true}`，返回耗时或失败原因（超时 / 非豆纸铺 / HTTP 状态码）。
+- `SetupScreen`：新增「测试并打开」（先测试，成功提示「连接成功 · 用时 N ms，正在打开…」并进入；失败保留地址并提示，按钮变为「仍然打开这个地址」再点才跳过测试直接打开）；新增「用过的地址」历史芯片（最多 6 个，点一下填入当前输入）；内容改为 `ScrollView` 以适配小屏。
+- `MainApp`：新增 `HISTORY_KEY='pindou.baseUrlHistory'` 历史读写（`readHistory()` 规范化并去重），启动时与当前地址合并；`saveBaseUrl()` 保存地址同时更新历史；顶栏「地址」按钮改为「更换地址」，错误浮层按钮同步改名；错误文案补充「start-tunnel.bat 生成的 https 隧道地址」说明。
+- **验证**：`@babel/parser`（`plugins:['jsx']`）解析 `App.js` 通过；未在真机 / 模拟器运行（推送到 `mobile/**` 后 GitHub Actions 重新构建 APK 供真机安装测试）。
+
 

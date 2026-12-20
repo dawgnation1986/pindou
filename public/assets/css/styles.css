@@ -6260,6 +6260,13 @@ h4 {
   color: var(--cream-1);
 }
 
+/* 对称等开关型工具：开启时用焦糖色高亮，和「当前选中的画图工具」区分开 */
+.tool-btn.tool-toggle.is-on {
+  background: var(--caramel);
+  color: var(--ink);
+  box-shadow: 0 3px 0 rgba(var(--ink-rgb), 0.28), inset 0 0 0 2px var(--ink);
+}
+
 .tool-sep {
   flex: none;
   height: 2px;

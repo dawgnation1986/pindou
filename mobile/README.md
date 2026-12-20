@@ -18,7 +18,7 @@ mobile/
 
 ## 功能
 
-- **服务器地址**：首次启动填写地址，自动补 `http://` 并校验，保存在本机（AsyncStorage）；顶栏「地址」随时更换，失败页可「重试 / 换个地址」。
+- **服务器地址（随时可换）**：首次启动填写地址（没写协议时：本机 / 局域网 IP / 带端口默认补 `http://`，其它域名如 `xxx.trycloudflare.com` 默认补 `https://`），点「测试并打开」会先请求 `/api/health` 检查能不能连上并显示用时，失败会给提示但仍可点「仍然打开这个地址」；保存后记在本机（AsyncStorage）。顶栏右上角随时点「更换地址」回到地址页，地址页会列出最近用过的地址（最多 6 个，点一下填入），失败页也有「重试 / 更换地址」。
 - **安全区与状态栏**：`react-native-safe-area-context` 处理刘海/挖孔与手势条，状态栏与顶栏统一奶油纸色 `#FBF2E3`。
 - **安卓返回键**：网页可后退时后退；在地址页时返回画布；否则退出。
 - **外链处理**：站外链接、`mailto:`、`tel:` 交给系统打开；站内路由留在 WebView。
@@ -82,6 +82,18 @@ cd android && ./gradlew assembleRelease
 - 调试 APK 的包名仍是 `com.douzhipu.pindou`，与将来正式签名版不能直接覆盖安装（需先卸载）。
 - 首次打开按文中「手机上怎么连到电脑上的豆纸铺」填局域网地址即可。
 
+## 手机不在同一 Wi-Fi / 没有局域网 IP 时：Cloudflare 免费隧道
+
+`127.0.0.1` 只能电脑自己访问，手机测试推荐用电脑上现成的隧道脚本（无需公网服务器、无需改路由器）：
+
+1. 电脑上先正常运行 `D:\Pdou\start.bat`（网站 8188 + 实时协作 8081）。
+2. 再双击（或命令行运行）`D:\Pdou\start-tunnel.bat`，它会：
+   - 启动 `bin\tunnel-proxy.mjs` 单端口代理（`127.0.0.1:8190`：网页/接口转给 8188，WebSocket `/ws` 转给 8081）；
+   - 启动 `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8190`（需本机已安装 `cloudflared`，当前这台电脑已装在 `C:\Program Files (x86)\cloudflared\cloudflared.exe`，脚本会自动找到）。
+3. 等日志出现 `https://xxxx-xxxx.trycloudflare.com`，把这个地址填进 App 地址页（会自动按 `https://` 处理），点「测试并打开」。**隧道地址每次重启都会变**，变了就在 App 里点「更换地址」重新粘贴，历史地址列表留着旧地址方便对照。
+4. HTTPS 访问时后端自动返回同源 `wss://域名/ws`，实时协作走 `/ws` 升级请求；若隧道/代理不支持 WebSocket，画室会自动降级成轮询，填色与聊天仍可用。
+5. 测完在 `start-tunnel.bat` 窗口按 `Ctrl+C` 停隧道，并关掉最小化的「豆纸铺 隧道代理」窗口。quick tunnel 没有可用性保证，且地址随机、知道链接就能访问，只适合临时测试；长期公网使用请用命名隧道或自己的 HTTPS 反向代理，并设置 `PINDOU_WS_URL`。
+
 ## 手机上怎么连到电脑上的豆纸铺
 
 1. 电脑上用**局域网模式**启动服务（默认脚本只监听 `127.0.0.1`，手机访问不到）：
@@ -95,8 +107,8 @@ cd android && ./gradlew assembleRelease
 
 ## 已验证 / 未验证
 
-- 已通过：`node --check index.js`、`expo export --platform android`（Metro 638 模块打包成功）、`npx expo config --type prebuild` 插件展开无报错、`npx expo prebuild --platform android`（生成的 `AndroidManifest.xml` 含 `android:usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页底色 `#FFF9EF`）、`npx expo-doctor` 20/20 通过。
-- 未验证：本机没有 Android SDK / 模拟器，**真机安装、实际 WebView 内导出与分享、文件选择器尚未在设备上实测**；首次跑 `npm run run:android` 时请重点走一遍「导出 PNG → 分享」「创建页上传照片」「画室触摸绘制 / 缩放」。
+- 已通过：`node --check index.js`、`expo export --platform android`（Metro 638 模块打包成功）、`npx expo config --type prebuild` 插件展开无报错、`npx expo prebuild --platform android`（生成的 `AndroidManifest.xml` 含 `android:usesCleartextTraffic="true"`、包名 `com.douzhipu.pindou`、启动页底色 `#FFF9EF`）、`npx expo-doctor` 20/20 通过；第十一轮 App 地址页增强（地址历史 / 测试连接 / 自动补协议 / 右上角「更换地址」）已用 `@babel/parser` 做 JSX 语法校验通过，推送 `mobile/**` 后 GitHub Actions 会重新出 APK。Cloudflare 免费隧道已实测：`/api/health` 200、`/api/config` 返回 `wss://域名/ws`、`wss://域名/ws` 经隧道升级成功并收到业务错误包 `ticket_invalid`（说明 HTTP 与 WebSocket 都打通）。
+- 未验证：本机没有 Android SDK / 模拟器 / 真机，**新版 APK 真机安装、在 App 内填隧道地址打开、WebView 内导出与分享、文件选择器尚未在设备上实测**；首次在真机跑时请重点走一遍「更换地址 → 测试并打开隧道地址」「导出 PNG → 分享」「创建页上传照片」「画室触摸绘制 / 新工具（直线/矩形/圆形/对称） / 缩放」。
 
 ## 已知限制
 

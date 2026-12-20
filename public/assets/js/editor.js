@@ -72,13 +72,20 @@ function decodeBeadColors(raw, total, paletteSize) {
   return map;
 }
 
-/** 画布显示开关：图纸引导层（半透明色块+色号）、色号、网格、成品预览；存在本机 */
+/** 画布显示开关：图纸引导层（半透明色块+色号）、色号、网格、成品预览、对称模式；存在本机 */
+const MIRROR_MODES = ['off', 'h', 'v', 'hv'];
+const MIRROR_LABELS = { off: '对称', h: '左右', v: '上下', hv: '四向' };
+
 function loadViewPrefs() {
-  const prefs = { guide: true, codes: true, grid: true, preview: false };
+  const prefs = { guide: true, codes: true, grid: true, preview: false, mirror: 'off' };
   try {
     const raw = JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}');
     Object.keys(prefs).forEach((k) => {
-      if (typeof raw[k] === 'boolean') prefs[k] = raw[k];
+      if (k === 'mirror') {
+        if (MIRROR_MODES.includes(raw.mirror)) prefs.mirror = raw.mirror;
+      } else if (typeof raw[k] === 'boolean') {
+        prefs[k] = raw[k];
+      }
     });
   } catch (err) {
     /* 忽略隐私模式 */
@@ -423,6 +430,144 @@ export async function renderEditor(root, ctx, rawId, query) {
     return cells[i] >= 0 ? cells[i] : -1;
   };
 
+  /* ----------------------------- 对称与形状工具 ----------------------------- */
+
+  const isShapeTool = (name) => name === 'line' || name === 'rect' || name === 'ellipse';
+  const mirrorMode = () => (MIRROR_MODES.includes(viewPrefs.mirror) ? viewPrefs.mirror : 'off');
+
+  /** 一个格子（以及它在对称模式下对应的镜像格） */
+  function mirrorPoints(ix, iy) {
+    const pts = [[ix, iy]];
+    const m = mirrorMode();
+    if (m === 'off') return pts;
+    const mx = W - 1 - ix;
+    const my = H - 1 - iy;
+    const useX = m === 'h' || m === 'hv';
+    const useY = m === 'v' || m === 'hv';
+    if (useX && mx !== ix) pts.push([mx, iy]);
+    if (useY && my !== iy) pts.push([ix, my]);
+    if (useX && useY && mx !== ix && my !== iy) pts.push([mx, my]);
+    return pts;
+  }
+
+  /** 画笔 / 橡皮在对称模式下同时对镜像位置落笔 */
+  function paintMirrored(idx, erase) {
+    const ix = idx % W;
+    const iy = (idx - ix) / W;
+    let changed = false;
+    for (const [x, y] of mirrorPoints(ix, iy)) {
+      if (paintAt(y * W + x, erase)) changed = true;
+    }
+    return changed;
+  }
+
+  /** 两点之间的整数格（Bresenham 直线） */
+  function lineCells(x0, y0, x1, y1) {
+    const out = [];
+    let dx = Math.abs(x1 - x0);
+    let sx = x0 < x1 ? 1 : -1;
+    let dy = -Math.abs(y1 - y0);
+    let sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (let guard = 0; guard < 2000; guard++) {
+      out.push([x0, y0]);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
+    }
+    return out;
+  }
+
+  /** 实心矩形覆盖的格子 */
+  function rectCells(x0, y0, x1, y1) {
+    const out = [];
+    const ax = Math.min(x0, x1);
+    const bx = Math.max(x0, x1);
+    const ay = Math.min(y0, y1);
+    const by = Math.max(y0, y1);
+    for (let y = ay; y <= by; y++) {
+      for (let x = ax; x <= bx; x++) out.push([x, y]);
+    }
+    return out;
+  }
+
+  /** 实心椭圆（按住拖出的外接矩形）覆盖的格子 */
+  function ellipseCells(x0, y0, x1, y1) {
+    const out = [];
+    const ax = Math.min(x0, x1);
+    const bx = Math.max(x0, x1);
+    const ay = Math.min(y0, y1);
+    const by = Math.max(y0, y1);
+    const bw = bx - ax + 1;
+    const bh = by - ay + 1;
+    const cx = (ax + bx + 1) / 2;
+    const cy = (ay + by + 1) / 2;
+    const rx = bw / 2;
+    const ry = bh / 2;
+    for (let y = ay; y <= by; y++) {
+      const dy = (y + 0.5 - cy) / ry;
+      const left = 1 - dy * dy;
+      if (left < -1e-9) continue;
+      const span = rx * Math.sqrt(Math.max(0, left));
+      for (let x = ax; x <= bx; x++) {
+        const dx = (x + 0.5 - cx) / rx;
+        if (dx * dx + dy * dy <= 1 + 1e-9) out.push([x, y]);
+      }
+    }
+    return out;
+  }
+
+  /** 形状工具最终会落笔的格子索引（已展开对称镜像并去重） */
+  function shapeCellList(shape) {
+    let base;
+    if (shape.kind === 'line') base = lineCells(shape.x0, shape.y0, shape.x1, shape.y1);
+    else if (shape.kind === 'rect') base = rectCells(shape.x0, shape.y0, shape.x1, shape.y1);
+    else base = ellipseCells(shape.x0, shape.y0, shape.x1, shape.y1);
+    const seen = new Set();
+    const list = [];
+    for (const [x, y] of base) {
+      for (const [mx, my] of mirrorPoints(x, y)) {
+        const i = my * W + mx;
+        if (!seen.has(i)) {
+          seen.add(i);
+          list.push(i);
+        }
+      }
+    }
+    return list;
+  }
+
+  /** 对称轴在画布上的提示（不参与保存，仅绘制） */
+  function drawMirrorGuides(ox, oy, gridW, gridH) {
+    const m = mirrorMode();
+    if (m === 'off') return;
+    g.save();
+    g.strokeStyle = 'rgba(226, 121, 63, 0.82)';
+    g.lineWidth = 1.6;
+    g.setLineDash([6, 4]);
+    g.beginPath();
+    if (m === 'h' || m === 'hv') {
+      const x = Math.round(ox + gridW / 2) + 0.5;
+      g.moveTo(x, oy - 6);
+      g.lineTo(x, oy + gridH + 6);
+    }
+    if (m === 'v' || m === 'hv') {
+      const y = Math.round(oy + gridH / 2) + 0.5;
+      g.moveTo(ox - 6, y);
+      g.lineTo(ox + gridW + 6, y);
+    }
+    g.stroke();
+    g.setLineDash([]);
+    g.restore();
+  }
+
   /** 统一读取请求里要带的票据字段 */
   const authBody = () => {
     const body = { client_id: identity.clientId };
@@ -487,7 +632,11 @@ export async function renderEditor(root, ctx, rawId, query) {
           <button class="tool-btn" type="button" data-tool="eraser" title="橡皮 (E)，也可以按住右键涂抹">${icon('eraser')}<span>橡皮</span></button>
           <button class="tool-btn" type="button" data-tool="picker" title="吸管 (I)：从图纸上取色">${icon('picker')}<span>吸管</span></button>
           <button class="tool-btn" type="button" data-tool="fill" title="填充 (G)：给相连的同色区域换色">${icon('fill')}<span>填充</span></button>
+          <button class="tool-btn" type="button" data-tool="line" title="直线 (L)：按住拖出一条直线">${icon('line')}<span>直线</span></button>
+          <button class="tool-btn" type="button" data-tool="rect" title="矩形 (R)：按住拖出实心矩形">${icon('rect')}<span>矩形</span></button>
+          <button class="tool-btn" type="button" data-tool="ellipse" title="圆形 (C)：按住拖出实心椭圆 / 圆">${icon('ellipse')}<span>圆形</span></button>
           <button class="tool-btn" type="button" data-tool="hand" title="拖动画面 (H)，或按住空格拖动">${icon('hand')}<span>拖动</span></button>
+          <button class="tool-btn tool-toggle" type="button" data-mirror-toggle aria-pressed="false" title="镜像对称 (M)：让画笔、橡皮、直线、矩形、圆形同时在对称位置落笔">${icon('mirror')}<span data-mirror-label>对称</span></button>
           <span class="tool-sep" aria-hidden="true"></span>
           <button class="tool-btn" type="button" data-undo title="撤销 (Ctrl + Z)" disabled>${icon('undo')}<span>撤销</span></button>
           <button class="tool-btn" type="button" data-redo title="重做 (Ctrl + Y)" disabled>${icon('redo')}<span>重做</span></button>
@@ -504,7 +653,7 @@ export async function renderEditor(root, ctx, rawId, query) {
             </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
             <div class="ed-activity" data-activity hidden></div>
-            <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动填色 · 放大后图纸格底部显示色号 · 滚轮缩放 · 右键取下</div>
+            <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动填色 · 直线 L / 矩形 R / 圆形 C · 对称 M · 滚轮缩放 · 右键取下</div>
             <div class="ed-zoom">
               <button type="button" data-zoom-out title="缩小 (-)" aria-label="缩小">${icon('zoomOut')}</button>
               <button type="button" class="ed-zoom-val" data-zoom-reset title="回到 100%"><span data-zoom-label>100%</span></button>
@@ -582,6 +731,8 @@ export async function renderEditor(root, ctx, rawId, query) {
   const exportMenu = $('[data-export-menu]', $root);
   const exportBtn = $('[data-export]', $root);
   const zoomLabel = $('[data-zoom-label]', $root);
+  const mirrorBtn = $('[data-mirror-toggle]', $root);
+  const mirrorLabel = $('[data-mirror-label]', $root);
   const currentColorEl = $('[data-current-color]', $root);
   const swatchesHost = $('[data-swatches]', $root);
   const seriesHost = $('[data-series-tabs]', $root);
@@ -1169,6 +1320,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     g.lineWidth = 1.6;
     g.strokeRect(ox, oy, gridW, gridH);
 
+    // 对称模式的对称轴提示
+    if (editable && cell >= 4) drawMirrorGuides(ox, oy, gridW, gridH);
+
     // 悬停格子高亮
     const hoverInside = hover.ix >= 0 && hover.ix < W && hover.iy >= 0 && hover.iy < H;
     if (editable && hoverInside && tool.current !== 'hand' && !spaceHeld) {
@@ -1185,6 +1339,41 @@ export async function renderEditor(root, ctx, rawId, query) {
       roundRect(g, x + 1.2, y + 1.2, Math.max(2, cell - 2.4), Math.max(2, cell - 2.4), Math.min(6, cell * 0.22));
       g.stroke();
       g.setLineDash([]);
+    }
+
+    // 直线 / 矩形 / 圆形拖动过程中的落笔预览（松开才真正落笔，可一步撤销）
+    if (editable && stroke && stroke.shape) {
+      const s = stroke.shape;
+      const previewList = shapeCellList(s);
+      g.save();
+      g.globalAlpha = 0.48;
+      g.fillStyle = stroke.erase ? '#C75444' : styleOf(tool.color).base;
+      const rad = Math.max(1.5, Math.min(6, cell * 0.2));
+      for (const i of previewList) {
+        const px = i % W;
+        const py = (i - px) / W;
+        roundRect(g, ox + px * cell + 1, oy + py * cell + 1, Math.max(2, cell - 2), Math.max(2, cell - 2), rad);
+        g.fill();
+      }
+      g.restore();
+      g.save();
+      g.strokeStyle = stroke.erase ? 'rgba(199, 84, 68, 0.95)' : 'rgba(63, 42, 29, 0.78)';
+      g.lineWidth = Math.max(1.6, Math.min(3, cell * 0.12));
+      g.setLineDash([5, 4]);
+      if (s.kind === 'line') {
+        g.beginPath();
+        g.moveTo(ox + (s.x0 + 0.5) * cell, oy + (s.y0 + 0.5) * cell);
+        g.lineTo(ox + (s.x1 + 0.5) * cell, oy + (s.y1 + 0.5) * cell);
+        g.stroke();
+      } else {
+        const bx = Math.min(s.x0, s.x1);
+        const by = Math.min(s.y0, s.y1);
+        const bw = Math.abs(s.x1 - s.x0) + 1;
+        const bh = Math.abs(s.y1 - s.y0) + 1;
+        g.strokeRect(ox + bx * cell + 0.5, oy + by * cell + 0.5, bw * cell - 1, bh * cell - 1);
+      }
+      g.setLineDash([]);
+      g.restore();
     }
 
     // 空图纸的引导提示
@@ -1916,13 +2105,52 @@ export async function renderEditor(root, ctx, rawId, query) {
     return changed;
   }
 
+  function cursorForTool(name) {
+    if (name === 'hand') return 'grab';
+    if (name === 'picker') return 'copy';
+    if (name === 'eraser' || name === 'fill') return 'cell';
+    return 'crosshair';
+  }
+
   function setTool(name) {
-    if (!['pencil', 'eraser', 'picker', 'fill', 'hand'].includes(name)) return;
+    if (!['pencil', 'eraser', 'picker', 'fill', 'line', 'rect', 'ellipse', 'hand'].includes(name)) return;
     tool.current = name;
     wrap.dataset.tool = name;
     $$('.tool-btn[data-tool]', $root).forEach((b) => b.classList.toggle('is-active', b.dataset.tool === name));
-    canvas.style.cursor = name === 'hand' ? 'grab' : name === 'picker' ? 'copy' : name === 'eraser' ? 'cell' : name === 'fill' ? 'cell' : 'crosshair';
+    canvas.style.cursor = cursorForTool(name);
     requestDraw();
+  }
+
+  /** 对称按钮外观：关闭时是普通按钮，开启后高亮并显示当前对称方向 */
+  function applyMirrorUI() {
+    const m = mirrorMode();
+    if (!mirrorBtn) return;
+    const on = m !== 'off';
+    mirrorBtn.classList.toggle('is-on', on);
+    mirrorBtn.classList.toggle('is-active', on);
+    mirrorBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const names = { off: '', h: '左右镜像', v: '上下镜像', hv: '四向镜像' };
+    mirrorBtn.title = on
+      ? `${names[m]}已开启：画笔、橡皮、直线、矩形、圆形会同时在对称位置落笔（M 切换）`
+      : '镜像对称 (M)：让画笔、橡皮、直线、矩形、圆形同时在对称位置落笔';
+    if (mirrorLabel) mirrorLabel.textContent = MIRROR_LABELS[m];
+  }
+
+  function cycleMirror() {
+    const cur = mirrorMode();
+    const next = MIRROR_MODES[(MIRROR_MODES.indexOf(cur) + 1) % MIRROR_MODES.length];
+    viewPrefs.mirror = next;
+    saveViewPrefs(viewPrefs);
+    applyMirrorUI();
+    updateHoverInfo();
+    requestDraw();
+    const msg = {
+      off: '已关闭镜像对称',
+      h: '左右对称已开启：落笔会同时画到左右对称的位置',
+      v: '上下对称已开启：落笔会同时画到上下对称的位置',
+      hv: '四向对称已开启：落笔会同时画到四个对称位置',
+    };
+    toast(msg[next], 'success', 2000);
   }
 
   function rememberOp(opId) {
@@ -2230,7 +2458,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     let err = dx + dy;
     let guard = 0;
     for (;;) {
-      paintAt(y0 * W + x0, erase);
+      paintMirrored(y0 * W + x0, erase);
       if ((x0 === x1 && y0 === y1) || ++guard > 600) break;
       const e2 = 2 * err;
       if (e2 >= dy) {
@@ -2283,7 +2511,11 @@ export async function renderEditor(root, ctx, rawId, query) {
         hoverInfo.innerHTML = `${icon('info')} 第 ${hover.iy + 1} 行 · 第 ${hover.ix + 1} 列 · 空格子`;
       }
     } else {
-      hoverInfo.innerHTML = `${icon('info')} 按住拖动填色 · 放大后图纸格底部显示色号 · 滚轮缩放 · 右键取下`;
+      const m = mirrorMode();
+      const tip = m === 'off'
+        ? '按住拖动填色 · 直线 L / 矩形 R / 圆形 C · 滚轮缩放 · 右键取下'
+        : `${MIRROR_LABELS[m]}对称已开启（M 切换）· 直线 L / 矩形 R / 圆形 C · 右键取下`;
+      hoverInfo.innerHTML = `${icon('info')} ${tip}`;
     }
   }
 
@@ -2337,6 +2569,27 @@ export async function renderEditor(root, ctx, rawId, query) {
       return;
     }
     const erase = tool.current === 'eraser' || e.button === 2;
+    if (isShapeTool(tool.current)) {
+      // 直线 / 矩形 / 圆形：先记下起点，拖动时只画预览，松手才真正落笔
+      stroke = {
+        ops: new Map(),
+        marks: new Map(),
+        tints: new Map(),
+        lastX: pt.ix,
+        lastY: pt.iy,
+        erase,
+        shape: { kind: tool.current, x0: pt.ix, y0: pt.iy, x1: pt.ix, y1: pt.iy },
+      };
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (err) {
+        /* 忽略 */
+      }
+      wrap.classList.add('is-drawing');
+      requestDraw();
+      maybeSendCursor(pt.ix, pt.iy);
+      return;
+    }
     stroke = { ops: new Map(), marks: new Map(), tints: new Map(), lastX: pt.ix, lastY: pt.iy, erase };
     try {
       canvas.setPointerCapture(e.pointerId);
@@ -2344,7 +2597,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       /* 忽略 */
     }
     wrap.classList.add('is-drawing');
-    if (paintAt(idx, erase)) requestDraw();
+    if (paintMirrored(idx, erase)) requestDraw();
     maybeSendCursor(pt.ix, pt.iy);
   }
 
@@ -2359,6 +2612,18 @@ export async function renderEditor(root, ctx, rawId, query) {
       return;
     }
     if (!stroke) return;
+    if (stroke.shape) {
+      const pt = cellAtEvent(e);
+      const s = stroke.shape;
+      const cx = clamp(pt.ix, 0, W - 1);
+      const cy = clamp(pt.iy, 0, H - 1);
+      if (cx !== s.x1 || cy !== s.y1) {
+        s.x1 = cx;
+        s.y1 = cy;
+        requestDraw();
+      }
+      return;
+    }
     const pt = cellAtEvent(e);
     // 手指或鼠标拖出边界时，线画到最近的边缘格
     const cx = clamp(pt.ix, 0, W - 1);
@@ -2373,6 +2638,11 @@ export async function renderEditor(root, ctx, rawId, query) {
   function endStroke() {
     if (!stroke) return;
     const s = stroke;
+    if (s.shape) {
+      // 松手时按最终形状逐格落笔，记成同一步改动（可一步撤销）
+      const list = shapeCellList(s.shape);
+      for (const i of list) paintAt(i, s.erase);
+    }
     stroke = null;
     wrap.classList.remove('is-drawing');
     const ops = [];
@@ -3882,6 +4152,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   $$('.tool-btn[data-tool]', $root).forEach((btn) => {
     btn.addEventListener('click', () => setTool(btn.dataset.tool));
   });
+  mirrorBtn?.addEventListener('click', cycleMirror);
   undoBtn?.addEventListener('click', undo);
   redoBtn?.addEventListener('click', redo);
   stepsUndoBtn?.addEventListener('click', undo);
@@ -4115,6 +4386,10 @@ export async function renderEditor(root, ctx, rawId, query) {
     else if (key === 'e') setTool('eraser');
     else if (key === 'i') setTool('picker');
     else if (key === 'g') setTool('fill');
+    else if (key === 'l') setTool('line');
+    else if (key === 'r') setTool('rect');
+    else if (key === 'c') setTool('ellipse');
+    else if (key === 'm') cycleMirror();
     else if (key === 'h') setTool('hand');
     else if (key === '=' || key === '+') zoomBy(1.2);
     else if (key === '-' || key === '_') zoomBy(1 / 1.2);
@@ -4126,7 +4401,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (e.key === ' ') {
       spaceHeld = false;
       wrap.classList.remove('is-space');
-      canvas.style.cursor = tool.current === 'hand' ? 'grab' : tool.current === 'picker' ? 'copy' : tool.current === 'pencil' ? 'crosshair' : 'cell';
+      canvas.style.cursor = cursorForTool(tool.current);
     }
   }
 
@@ -4168,6 +4443,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   refreshMetaUI();
   updateSaveState();
   setTool('pencil');
+  applyMirrorUI();
   updateUndoUI();
   setSyncState('idle');
   applyViewToggleUI();

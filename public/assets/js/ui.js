@@ -150,6 +150,10 @@ const ICONS = {
   bell: '<path d="M6.2 16.5V11a5.8 5.8 0 1 1 11.6 0v5.5l1.6 2.1H4.6l1.6-2.1Z"/><path d="M10 20.4a2.1 2.1 0 0 0 4 0"/>',
   userPlus: '<circle cx="9.5" cy="8" r="3.4"/><path d="M3.5 19.5v-1a4.5 4.5 0 0 1 4.5-4.5h3a4.5 4.5 0 0 1 4.5 4.5v1"/><path d="M18.5 7v6M15.5 10h6"/>',
   gift: '<rect x="3.5" y="8.5" width="17" height="4" rx="1"/><path d="M5 12.5v7a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-7M12 8.5V21"/><path d="M12 8.5S10.8 4 8.2 4a2.2 2.2 0 0 0 0 4.5H12Zm0 0S13.2 4 15.8 4a2.2 2.2 0 0 1 0 4.5H12Z"/>',
+  line: '<path d="M5.5 18.5 18.5 5.5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/>',
+  rect: '<rect x="4" y="5" width="16" height="14" rx="2.2"/>',
+  ellipse: '<ellipse cx="12" cy="12" rx="8.4" ry="6.4"/>',
+  mirror: '<path d="M12 3.5v17" stroke-dasharray="2.6 2.8"/><path d="M9.6 7 4 12l5.6 5V7ZM14.4 7 20 12l-5.6 5V7Z"/>',
 };
 
 
