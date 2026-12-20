@@ -230,7 +230,7 @@ export const GUIDE_ALPHA = 0.34;
  * 填完色后该格改用 drawPatternCell 画成实心豆子，色号随之消失。
  * 返回是否画出了色号文字。
  */
-export function drawGuideCell(g, x, y, cell, col, showCode = true) {
+export function drawGuideCell(g, x, y, cell, col, showCode = true, codeText = null) {
   const base = col.base || '#CCCCCC';
   // 半透明色块：透出下面的奶油底板，形成“还没拼、只是图纸”的底稿感
   g.fillStyle = rgbaOf(base, GUIDE_ALPHA);
@@ -243,7 +243,8 @@ export function drawGuideCell(g, x, y, cell, col, showCode = true) {
     g.strokeRect(x + g.lineWidth / 2, y + g.lineWidth / 2, cell - g.lineWidth, cell - g.lineWidth);
     g.restore();
   }
-  const code = col.code;
+  // codeText 可传入「按色编号」的序号（1、2、3…），替换掉原本的色号文字
+  const code = codeText !== null && codeText !== undefined && codeText !== '' ? String(codeText) : col.code;
   if (!showCode || !code || cell < 9) return false;
   // 色号贴在格子底部：先按宽度求最大字号，再限制在格子高度的约 30% 以内
   g.save();

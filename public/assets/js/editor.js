@@ -77,7 +77,7 @@ const MIRROR_MODES = ['off', 'h', 'v', 'hv'];
 const MIRROR_LABELS = { off: '对称', h: '左右', v: '上下', hv: '四向' };
 
 function loadViewPrefs() {
-  const prefs = { guide: true, codes: true, grid: true, preview: false, numbers: false, mirror: 'off' };
+  const prefs = { guide: true, codes: true, grid: true, preview: false, numbers: false, colorNumbers: false, mirror: 'off' };
   try {
     const raw = JSON.parse(localStorage.getItem(VIEW_PREFS_KEY) || '{}');
     Object.keys(prefs).forEach((k) => {
@@ -650,6 +650,7 @@ export async function renderEditor(root, ctx, rawId, query) {
               <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
               <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
               <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
+              <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
               <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
             </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
@@ -1255,6 +1256,16 @@ export async function renderEditor(root, ctx, rawId, query) {
     const previewAll = viewPrefs.preview;
     const showGuide = viewPrefs.guide && !previewAll;
     const showCodes = viewPrefs.codes && !previewAll;
+    // 按色编号：把当前选中颜色的格子按行优先编号 1、2、3…（用数字替换色号）
+    let selectedLabels = null;
+    if (viewPrefs.colorNumbers) {
+      selectedLabels = new Int32Array(total);
+      let seq = 0;
+      for (let i = 0; i < total; i++) {
+        const c = cells[i];
+        if (c === tool.color || (c < 0 && placed[i] && beadIndexAt(i) === tool.color)) selectedLabels[i] = ++seq;
+      }
+    }
     for (let iy = iy0; iy <= iy1; iy++) {
       const rowBase = iy * W;
       const y = oy + iy * cell;
@@ -1273,7 +1284,8 @@ export async function renderEditor(root, ctx, rawId, query) {
         if (previewAll) {
           drawPatternCell(g, x, y, cell, col, cellStyle, false);
         } else if (showGuide) {
-          drawGuideCell(g, x, y, cell, col, showCodes);
+          const seqLabel = selectedLabels && selectedLabels[i] ? String(selectedLabels[i]) : null;
+          drawGuideCell(g, x, y, cell, col, showCodes || !!seqLabel, seqLabel);
         }
       }
     }
@@ -1338,6 +1350,23 @@ export async function renderEditor(root, ctx, rawId, query) {
           const col = palette[idx];
           if (!col) continue;
           drawBeadNumber(g, ox + ix * cell, y, cell, label, col.hex);
+        }
+      }
+    }
+
+    // 按色编号 + 预览成品：成品豆子上也标出当前选中颜色的序号
+    if (viewPrefs.colorNumbers && previewAll && selectedLabels) {
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const rowBase = iy * W;
+        const y = oy + iy * cell;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const i = rowBase + ix;
+          const label = selectedLabels[i];
+          if (!label) continue;
+          const idx = placed[i] ? beadIndexAt(i) : cells[i];
+          if (idx === undefined || idx < 0) continue;
+          const col = palette[idx];
+          if (col) drawBeadNumber(g, ox + ix * cell, y, cell, label, col.hex);
         }
       }
     }
@@ -1893,6 +1922,8 @@ export async function renderEditor(root, ctx, rawId, query) {
     const row = usageHost?.querySelector(`.usage-row[data-color-index="${idx}"]`);
     if (row) row.classList.add('is-active');
     renderCurrentColor();
+    // 「按色编号」模式下换颜色要立刻重绘，把序号切到新选的颜色上
+    requestDraw();
   }
 
   /* ----------------------------- 统计 ----------------------------- */
@@ -4270,6 +4301,14 @@ export async function renderEditor(root, ctx, rawId, query) {
     applyViewToggleUI();
     updateHoverInfo();
     requestDraw();
+    if (key === 'colorNumbers') {
+      const on = !!viewPrefs.colorNumbers;
+      toast(
+        on ? '按色编号已开启：点右边色卡上的颜色，图纸上这种颜色的色号会依次变成 1、2、3…' : '按色编号已关闭',
+        on ? 'success' : 'info',
+        2600
+      );
+    }
   }
 
   $$('[data-view-toggle]', $root).forEach((btn) => {
