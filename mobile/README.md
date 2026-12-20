@@ -92,7 +92,10 @@ cd android && ./gradlew assembleRelease
 ```bash
 # 当前可用：localhost.run（都经 127.0.0.1:8190 单端口代理）
 ssh -R 80:127.0.0.1:8190 nokey@localhost.run
-# 输出类似：https://9e7e50d34e441d.app.lhr.life tunneled with tls termination
+# 输出类似：https://f4d67bde731a8c.app.lhr.life tunneled with tls termination
+# 注意：localhost.run 请求多了会限速（日志出现 slowed by N seconds），等不及可换 Tunnelmole：
+npx tunnelmole 8190
+# 输出类似：https://xxxx-ip-<ip>.tunnelmole.net（无警告页，但不转发 WebSocket，实时协作会降级为轮询）
 
 # Serveo 也可，但匿名隧道只活 10 分钟（会提示 anonymous tunnels last 10 minutes）
 ssh -R 80:127.0.0.1:8190 serveo.net
