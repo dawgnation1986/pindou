@@ -35,6 +35,7 @@ const ACTION_META = {
   'admin.notice.update': ['更新公告', 'is-public'],
   'admin.notice.delete': ['删除公告', 'is-off'],
   'admin.pattern.visibility': ['图纸可见性', 'is-public'],
+  'admin.pattern.cheat': ['作弊补全标记', 'is-off'],
   'admin.pattern.delete': ['删除图纸', 'is-off'],
   'admin.settings': ['站点设置', 'is-public'],
   'admin.maintenance': ['存储维护', ''],
@@ -99,7 +100,7 @@ export async function renderAdmin(root, ctx, query) {
   const stateByTab = {
     users: { q: '', role: '', status: '', sort: '', page: 1 },
     bans: { page: 1 },
-    patterns: { q: '', visibility: '', page: 1 },
+    patterns: { q: '', visibility: '', cheat: '', page: 1 },
     logs: { page: 1 },
   };
 
@@ -120,6 +121,7 @@ export async function renderAdmin(root, ctx, query) {
       stateByTab.patterns = {
         q: qs.get('q') || '',
         visibility: qs.get('visibility') || '',
+        cheat: qs.get('cheat') || '',
         page: Math.max(1, Number(qs.get('page')) || 1),
       };
     } else if (tab === 'bans') {
@@ -884,6 +886,10 @@ export async function renderAdmin(root, ctx, query) {
           <tbody>${rows
             .map((it) => {
               const pub = it.visibility === 'public';
+              const cheat = !!it.auto_filled;
+              const cheatTip = cheat
+                ? `作弊补全${it.auto_fill_at ? ` · ${fmtDateTime(it.auto_fill_at)}` : ''} · 纯手工成就已锁定`
+                : '';
               return `<tr>
                 <td><div class="adm-title-cell">
                   <a class="adm-thumb is-sm" href="${esc(it.cover)}" target="_blank" rel="noopener" title="查看《${esc(it.title)}》封面"><img src="${esc(it.cover)}" alt="" loading="lazy" draggable="false"></a>
@@ -892,11 +898,12 @@ export async function renderAdmin(root, ctx, query) {
                 <td><b style="font-size:13px">${esc(it.owner?.display_name || '已删除用户')}</b><small>@${esc(it.owner?.username || '-')}</small></td>
                 <td><b style="font-size:13px">${it.width}×${it.height}</b><small>${it.colors_count} 色 · ${fmtNum(it.beads)} 颗</small></td>
                 <td><small>${icon('heart', 'ico-xs')} ${fmtNum(it.likes)} · ${icon('eye', 'ico-xs')} ${fmtNum(it.views)} · 复刻 ${fmtNum(it.forks)}</small></td>
-                <td>${badge(pub ? '公开' : '私密', pub ? 'is-public' : 'is-private', pub ? 'globe' : 'lock')}</td>
+                <td><div class="adm-flag-cell" title="${esc(cheatTip)}">${badge(pub ? '公开' : '私密', pub ? 'is-public' : 'is-private', pub ? 'globe' : 'lock')}${cheat ? badge('作弊补全', 'is-cheat', 'alert') : ''}</div></td>
                 <td><span class="adm-muted">${esc(timeAgo(it.updated_at))}</span></td>
                 <td><div class="adm-row-actions">
                   ${pub ? `<a class="icon-btn sm" href="/pattern/${it.id}" data-link title="在广场查看" aria-label="在广场查看《${esc(it.title)}》">${icon('eye')}</a>` : ''}
                   <button class="btn btn-paper btn-sm" type="button" data-pattern-toggle="${it.id}">${pub ? `${icon('lock')} 设为私密` : `${icon('globe')} 公开到广场`}</button>
+                  <button class="btn btn-paper btn-sm" type="button" data-pattern-cheat="${it.id}" title="${cheat ? '撤销作弊补全标记：恢复这张图纸的纯手工成就判定' : '添加作弊补全状态：等同于用过「一键填满」，纯手工成就锁定'}">${cheat ? `${icon('refresh')} 撤销作弊` : `${icon('alert')} 标记作弊`}</button>
                   <button class="icon-btn sm danger" type="button" data-pattern-del="${it.id}" title="删除图纸" aria-label="删除图纸《${esc(it.title)}》">${icon('trash')}</button>
                 </div></td>
               </tr>`;
@@ -917,6 +924,11 @@ export async function renderAdmin(root, ctx, query) {
           <option value="">全部可见性</option>
           <option value="public" ${p.visibility === 'public' ? 'selected' : ''}>已公开</option>
           <option value="private" ${p.visibility === 'private' ? 'selected' : ''}>私密</option>
+        </select>
+        <select class="adm-select" name="cheat" aria-label="按作弊补全筛选">
+          <option value="">全部来源</option>
+          <option value="1" ${p.cheat === '1' ? 'selected' : ''}>仅作弊补全</option>
+          <option value="0" ${p.cheat === '0' ? 'selected' : ''}>仅纯手工</option>
         </select>
         <button class="btn btn-ink btn-sm" type="submit">${icon('search')} 筛选</button>
         <button class="btn btn-paper btn-sm" type="button" data-patterns-reset>重置</button>
@@ -949,6 +961,28 @@ export async function renderAdmin(root, ctx, query) {
     }
   };
 
+  const togglePatternCheat = async (item) => {
+    const next = !item.auto_filled;
+    const ok = await confirmDialog({
+      title: next ? `把《${item.title}》标记为作弊补全？` : `撤销《${item.title}》的作弊补全标记？`,
+      message: next
+        ? '标记后这张图纸等同于用过「一键填满」：画室里会显示「作弊补全 · 成就已锁定」，纯手工成就锁定，之后继续手绘、撤销也不会恢复（管理员可随时在这里撤销）。只改标记，不会改动已填的格子。'
+        : '撤销后这张图纸不再算作弊补全：画室的作弊提示消失，恢复纯手工成就判定（已填的格子与进度不会被改动）。',
+      confirmText: next ? '确认标记' : '确认撤销',
+      cancelText: '取消',
+      danger: next,
+      iconName: next ? 'alert' : 'refresh',
+    });
+    if (!ok) return;
+    try {
+      await api(`/admin/patterns/${item.id}/cheat`, { method: 'POST', body: { cheat: next } });
+      toast(next ? `《${item.title}》已标记为作弊补全` : `《${item.title}》已撤销作弊补全标记`, 'success');
+      load();
+    } catch (err) {
+      toast(err.message || '修改作弊状态失败', 'error');
+    }
+  };
+
   const deletePatternFlow = async (item) => {
     const ok = await confirmDialog({
       title: `删除图纸《${item.title}》？`,
@@ -977,6 +1011,7 @@ export async function renderAdmin(root, ctx, query) {
         const p = stateByTab.patterns;
         p.q = String(fd.get('q') || '').trim();
         p.visibility = String(fd.get('visibility') || '');
+        p.cheat = String(fd.get('cheat') || '');
         p.page = 1;
         load();
       });
@@ -984,7 +1019,7 @@ export async function renderAdmin(root, ctx, query) {
     }
     mainEl.querySelectorAll('[data-patterns-reset]').forEach((btn) =>
       btn.addEventListener('click', () => {
-        stateByTab.patterns = { q: '', visibility: '', page: 1 };
+        stateByTab.patterns = { q: '', visibility: '', cheat: '', page: 1 };
         load();
       })
     );
@@ -992,6 +1027,12 @@ export async function renderAdmin(root, ctx, query) {
       btn.addEventListener('click', () => {
         const item = (view.patterns || []).find((x) => Number(x.id) === Number(btn.dataset.patternToggle));
         if (item) togglePatternVisibility(item);
+      })
+    );
+    mainEl.querySelectorAll('[data-pattern-cheat]').forEach((btn) =>
+      btn.addEventListener('click', () => {
+        const item = (view.patterns || []).find((x) => Number(x.id) === Number(btn.dataset.patternCheat));
+        if (item) togglePatternCheat(item);
       })
     );
     mainEl.querySelectorAll('[data-pattern-del]').forEach((btn) =>

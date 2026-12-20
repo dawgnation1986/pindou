@@ -66,12 +66,16 @@ final class Admin
             Http::json(['ok' => true] + self::patterns([
                 'q' => trim((string) ($_GET['q'] ?? '')),
                 'visibility' => (string) ($_GET['visibility'] ?? ''),
+                'cheat' => (string) ($_GET['cheat'] ?? ''),
                 'page' => Http::int($_GET['page'] ?? 1),
                 'per_page' => Http::int($_GET['per_page'] ?? 12),
             ]));
         }
         if (preg_match('#^/patterns/(\d+)/visibility$#', $path, $m) && $method === 'POST') {
             Http::json(['ok' => true, 'pattern' => self::setPatternVisibility((int) $m[1], (string) ($input['visibility'] ?? ''), $admin)]);
+        }
+        if (preg_match('#^/patterns/(\d+)/cheat$#', $path, $m) && $method === 'POST') {
+            Http::json(['ok' => true, 'pattern' => self::setPatternCheat((int) $m[1], $input, $admin)]);
         }
         if (preg_match('#^/patterns/(\d+)$#', $path, $m) && $method === 'DELETE') {
             Http::json(['ok' => true] + self::deletePattern((int) $m[1], $admin));
@@ -508,6 +512,11 @@ final class Admin
             $where[] = 'p.visibility = ?';
             $params[] = $opts['visibility'];
         }
+        // 按作弊补全标记筛选：'1' 只看作弊补全，'0' 只看纯手工
+        if (in_array($opts['cheat'] ?? '', ['1', '0'], true)) {
+            $where[] = 'p.auto_filled = ?';
+            $params[] = (int) $opts['cheat'];
+        }
         $cond = $where ? ' WHERE ' . implode(' AND ', $where) : '';
         $total = (int) Db::one('SELECT COUNT(*) AS c FROM patterns p LEFT JOIN users u ON u.id = p.user_id' . $cond, $params)['c'];
         $per = max(5, min(50, (int) $opts['per_page']));
@@ -535,6 +544,9 @@ final class Admin
                 'forks' => (int) $p['forks'],
                 'visibility' => $p['visibility'],
                 'collab_enabled' => (int) $p['collab_enabled'] === 1,
+                // 作弊补全：用过「一键填满」或管理员手动标记后为 true
+                'auto_filled' => (int) ($p['auto_filled'] ?? 0) === 1,
+                'auto_fill_at' => (int) ($p['auto_fill_at'] ?? 0),
                 'revision' => (int) $p['revision'],
                 'created_at' => (int) $p['created_at'],
                 'updated_at' => (int) $p['updated_at'],
@@ -566,6 +578,41 @@ final class Admin
             Db::run("UPDATE patterns SET visibility = 'private', published_at = NULL, updated_at = ? WHERE id = ?", [$now, $id]);
         }
         Audit::log('admin.pattern.visibility', 'pattern', $id, '《' . $p['title'] . '》' . ($visibility === 'public' ? '被设为公开' : '被设为私密'));
+        $fresh = Db::one('SELECT * FROM patterns WHERE id = ?', [$id]);
+        return PatternService::summary($fresh, true, PatternService::ownerOf($fresh));
+    }
+
+    /**
+     * 管理员手动添加 / 撤销「作弊补全」状态。
+     * 添加后 patterns.auto_filled = 1（画室显示作弊提示、纯手工成就锁定），撤销后恢复为 0；
+     * 只改标记，不动 cells 与填色进度。
+     */
+    private static function setPatternCheat(int $id, array $input, array $admin): array
+    {
+        $raw = $input['cheat'] ?? null;
+        if (is_bool($raw)) {
+            $cheat = $raw;
+        } elseif (in_array($raw, [0, 1, '0', '1', 'true', 'false'], true)) {
+            $cheat = in_array($raw, [1, '1', 'true'], true);
+        } else {
+            Http::fail('作弊状态参数不正确', 422);
+        }
+        $p = Db::one('SELECT * FROM patterns WHERE id = ?', [$id]);
+        if (!$p) {
+            Http::fail('图纸不存在', 404);
+        }
+        if ($cheat) {
+            $at = (int) ($p['auto_fill_at'] ?? 0) ?: App::now();
+            Db::run('UPDATE patterns SET auto_filled = 1, auto_fill_at = ? WHERE id = ?', [$at, $id]);
+        } else {
+            Db::run('UPDATE patterns SET auto_filled = 0, auto_fill_at = 0 WHERE id = ?', [$id]);
+        }
+        Audit::log(
+            'admin.pattern.cheat',
+            'pattern',
+            $id,
+            '《' . $p['title'] . '》' . ($cheat ? '被标记为作弊补全（成就锁定）' : '被撤销作弊补全标记（恢复纯手工成就）')
+        );
         $fresh = Db::one('SELECT * FROM patterns WHERE id = ?', [$id]);
         return PatternService::summary($fresh, true, PatternService::ownerOf($fresh));
     }

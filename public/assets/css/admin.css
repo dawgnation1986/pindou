@@ -599,6 +599,14 @@
 .adm-badge.is-off { background: var(--cream-7); }
 .adm-badge.is-public { background: var(--sky-1); }
 .adm-badge.is-private { background: var(--cream-1); }
+.adm-badge.is-cheat { background: var(--tape); color: var(--ink); }
+
+.adm-flag-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
 
 .adm-usage {
   min-width: 128px;
