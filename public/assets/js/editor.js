@@ -694,6 +694,19 @@ export async function renderEditor(root, ctx, rawId, query) {
           </div>
           <section class="ed-side-panel" data-panel="palette">
             <div class="ed-current-color" data-current-color></div>
+            <div class="ed-fill-counter" data-fill-counter>
+              <div class="efc-head">
+                <span class="efc-title">${icon('check')} 填色计数</span>
+                <span class="efc-pct" data-fc-pct>0%</span>
+              </div>
+              <div class="efc-stats">
+                <div class="efc-stat is-done"><small>已填</small><b><span data-fc-filled>0</span><em>颗</em></b></div>
+                <div class="efc-stat is-todo"><small>未填</small><b><span data-fc-unfilled>0</span><em>颗</em></b></div>
+                <div class="efc-stat is-total"><small>总计</small><b><span data-fc-total>0</span><em>颗</em></b></div>
+              </div>
+              <div class="efc-bar" role="progressbar" aria-label="填色进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-fc-bar><i data-fc-bar-fill></i></div>
+              <p class="efc-note" data-fc-note>图纸还没有上色</p>
+            </div>
             <div class="ed-view-panel" data-view-panel>
               <button type="button" class="ed-view-panel-head" data-view-panel-toggle aria-expanded="true" aria-controls="ed-view-panel-body">
                 <span class="evp-title">${icon('sliders')} 画布显示</span>
@@ -775,6 +788,14 @@ export async function renderEditor(root, ctx, rawId, query) {
   const progressChip = $('[data-progress-chip]', $root);
   const progressBar = $('[data-progress-bar]', $root);
   const progressText = $('[data-progress-text]', $root);
+  const fillCounterEl = $('[data-fill-counter]', $root);
+  const fcPct = $('[data-fc-pct]', $root);
+  const fcFilled = $('[data-fc-filled]', $root);
+  const fcUnfilled = $('[data-fc-unfilled]', $root);
+  const fcTotal = $('[data-fc-total]', $root);
+  const fcBar = $('[data-fc-bar]', $root);
+  const fcBarFill = $('[data-fc-bar-fill]', $root);
+  const fcNote = $('[data-fc-note]', $root);
   const usageHost = $('[data-usage-list]', $root);
   const usageSummary = $('[data-usage-summary]', $root);
   const chatList = $('[data-chat-list]', $root);
@@ -2001,6 +2022,38 @@ export async function renderEditor(root, ctx, rawId, query) {
       progressChip.title = beads > 0
         ? `填色进度 ${pct}%：${done ? '整张图纸已经填完啦' : `还差 ${fmtNum(beads - placedCount)} 格没填`}`
         : '图纸还没上色，先从色板挑一个颜色吧';
+    }
+    updateFillCounter();
+  }
+
+  /** 侧栏「填色计数」：单独一块展示已填 / 未填 / 总计颗数、进度条与已填色数 */
+  function updateFillCounter() {
+    if (!fillCounterEl) return;
+    const totalBeads = statsSnapshot.beads;
+    const filled = Math.min(placedCount, totalBeads);
+    const unfilled = Math.max(0, totalBeads - filled);
+    const pct = totalBeads > 0 ? Math.min(100, Math.round((filled / totalBeads) * 100)) : 0;
+    if (fcFilled) fcFilled.textContent = fmtNum(filled);
+    if (fcUnfilled) fcUnfilled.textContent = fmtNum(unfilled);
+    if (fcTotal) fcTotal.textContent = fmtNum(totalBeads);
+    if (fcPct) fcPct.textContent = `${pct}%`;
+    if (fcBarFill) fcBarFill.style.width = `${pct}%`;
+    if (fcBar) {
+      fcBar.setAttribute('aria-valuenow', String(pct));
+      fcBar.title = totalBeads > 0 ? `已填 ${fmtNum(filled)} 颗，未填 ${fmtNum(unfilled)} 颗` : '还没有可填的格子';
+    }
+    let doneColors = 0;
+    for (const c of usageCounts) {
+      const done = Math.min(c.count, placedByColor.get(c.index) || 0);
+      if (done > 0) doneColors++;
+    }
+    const colorCount = usageCounts.length;
+    const allDone = totalBeads > 0 && filled >= totalBeads;
+    fillCounterEl.classList.toggle('is-done', allDone);
+    if (fcNote) {
+      if (!totalBeads) fcNote.textContent = '图纸还没有上色，先挑个颜色开始吧';
+      else if (allDone) fcNote.textContent = `全部填完啦 · ${fmtNum(colorCount)} 个颜色都填好了`;
+      else fcNote.textContent = `已填 ${fmtNum(doneColors)} / ${fmtNum(colorCount)} 色 · 未填的格子在图纸上是半透明色块`;
     }
   }
 
