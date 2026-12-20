@@ -102,6 +102,25 @@ function saveViewPrefs(prefs) {
   }
 }
 
+/** 侧栏「画布显示」面板的展开/收起状态（默认展开，记在本机） */
+const VIEW_PANEL_KEY = 'pindou_editor_view_panel_v1';
+
+function loadViewPanelOpen() {
+  try {
+    return localStorage.getItem(VIEW_PANEL_KEY) !== '0';
+  } catch (err) {
+    return true;
+  }
+}
+
+function saveViewPanelOpen(open) {
+  try {
+    localStorage.setItem(VIEW_PANEL_KEY, open ? '1' : '0');
+  } catch (err) {
+    /* 忽略隐私模式 */
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* 小工具                                                               */
 /* ------------------------------------------------------------------ */
@@ -342,6 +361,7 @@ export async function renderEditor(root, ctx, rawId, query) {
   let progressRev = Number(p.progress_rev) || 0;
   let placedCount = 0;
   const viewPrefs = loadViewPrefs();
+  let viewPanelOpen = loadViewPanelOpen();
 
   let rev = Number(p.revision) || 1;
   let editable = true;
@@ -646,15 +666,6 @@ export async function renderEditor(root, ctx, rawId, query) {
         <main class="ed-stage">
           <div class="ed-canvas-wrap" data-canvas-wrap data-tool="pencil">
             <canvas data-bead-canvas aria-label="拼豆画布：${esc(pattern.title)}"></canvas>
-            <div class="ed-view-toggles" role="group" aria-label="画布显示开关">
-              <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
-              <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
-              <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
-              <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
-              <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
-              <button type="button" data-view-toggle="highlight" title="高亮框选：把右边当前选中颜色的格子点亮并用边框框成一片，在浅色底稿上也能一眼看清（建议配合「色序」一起用）">${icon('frame')}<span>高亮</span></button>
-              <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
-            </div>
             <div class="ed-cursors" data-cursors aria-hidden="true"></div>
             <div class="ed-activity" data-activity hidden></div>
             <div class="ed-stage-hint" data-hover-info>${icon('info')} 按住拖动填色 · 直线 L / 矩形 R / 圆形 C · 对称 M · 滚轮缩放 · 右键取下</div>
@@ -683,6 +694,22 @@ export async function renderEditor(root, ctx, rawId, query) {
           </div>
           <section class="ed-side-panel" data-panel="palette">
             <div class="ed-current-color" data-current-color></div>
+            <div class="ed-view-panel" data-view-panel>
+              <button type="button" class="ed-view-panel-head" data-view-panel-toggle aria-expanded="true" aria-controls="ed-view-panel-body">
+                <span class="evp-title">${icon('sliders')} 画布显示</span>
+                <span class="evp-state" data-view-panel-state></span>
+                <span class="evp-caret" aria-hidden="true">${icon('chevronDown')}</span>
+              </button>
+              <div class="ed-view-toggles" id="ed-view-panel-body" role="group" aria-label="画布显示开关">
+                <button type="button" data-view-toggle="guide" title="图纸引导层：还没填色的格子显示成半透明图纸（关掉后只看到已拼好的豆子）">${icon('layers')}<span>图纸</span></button>
+                <button type="button" data-view-toggle="codes" title="在未填色格子的底部显示色号">${icon('list')}<span>色号</span></button>
+                <button type="button" data-view-toggle="grid" title="显示/隐藏网格线与分板虚线">${icon('grid')}<span>网格</span></button>
+                <button type="button" data-view-toggle="numbers" title="标数：每颗豆子上显示同色相连的序号（1、2、3…），方便照着数豆子">${icon('numbers')}<span>标数</span></button>
+                <button type="button" data-view-toggle="colorNumbers" title="按色编号：开启后在右边色卡选一个颜色，图纸上这种颜色的色号会依次变成 1、2、3…（从左到右、从上到下）">${icon('hash')}<span>色序</span></button>
+                <button type="button" data-view-toggle="highlight" title="高亮框选：把右边当前选中颜色的格子点亮并用边框框成一片，在浅色底稿上也能一眼看清（建议配合「色序」一起用）">${icon('frame')}<span>高亮</span></button>
+                <button type="button" data-view-toggle="preview" title="预览整张拼完的效果（不影响填色进度）">${icon('eye')}<span>预览成品</span></button>
+              </div>
+            </div>
             <div class="ed-palette-search" role="search">${icon('search')}<input type="search" data-palette-search placeholder="搜色号 / 色名 / 色系，如 H2、云朵白" maxlength="16" aria-label="搜索色号或颜色名" autocomplete="off"><button type="button" class="ed-search-clear" data-palette-clear hidden aria-label="清空搜索">${icon('x')}</button></div>
             <div class="ed-palette-meta" data-palette-meta></div>
             <div class="ed-series-tabs" data-series-tabs></div>
@@ -4298,7 +4325,9 @@ export async function renderEditor(root, ctx, rawId, query) {
     btn.addEventListener('click', () => setSideTab(btn.dataset.sideTab));
   });
 
-  /* 画布显示开关：图纸引导层 / 色号 / 网格 / 成品预览（可切换，记在本机） */
+  /* 画布显示开关：图纸引导层 / 色号 / 网格 / 标数 / 色序 / 高亮 / 成品预览（可切换，记在本机；面板在侧栏「当前颜色」下面，可展开收起） */
+  const VIEW_TOGGLE_KEYS = ['guide', 'codes', 'grid', 'numbers', 'colorNumbers', 'highlight', 'preview'];
+
   function applyViewToggleUI() {
     $$('[data-view-toggle]', $root).forEach((btn) => {
       const on = !!viewPrefs[btn.dataset.viewToggle];
@@ -4306,6 +4335,17 @@ export async function renderEditor(root, ctx, rawId, query) {
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     wrap.classList.toggle('is-preview', !!viewPrefs.preview);
+    const panel = $('[data-view-panel]', $root);
+    if (panel) {
+      const onCount = VIEW_TOGGLE_KEYS.filter((k) => !!viewPrefs[k]).length;
+      const stateEl = $('[data-view-panel-state]', panel);
+      if (stateEl) stateEl.textContent = `已开 ${onCount}/${VIEW_TOGGLE_KEYS.length}`;
+      panel.classList.toggle('is-collapsed', !viewPanelOpen);
+      const head = $('[data-view-panel-toggle]', panel);
+      if (head) head.setAttribute('aria-expanded', viewPanelOpen ? 'true' : 'false');
+      const body = $('[data-view-panel-body]', panel);
+      if (body) body.hidden = !viewPanelOpen;
+    }
   }
 
   function toggleView(key) {
@@ -4335,6 +4375,13 @@ export async function renderEditor(root, ctx, rawId, query) {
 
   $$('[data-view-toggle]', $root).forEach((btn) => {
     btn.addEventListener('click', () => toggleView(btn.dataset.viewToggle));
+  });
+
+  // 侧栏「画布显示」面板：点标题展开 / 收起
+  $('[data-view-panel-toggle]', $root)?.addEventListener('click', () => {
+    viewPanelOpen = !viewPanelOpen;
+    saveViewPanelOpen(viewPanelOpen);
+    applyViewToggleUI();
   });
 
   function refreshPaletteUI() {
