@@ -82,7 +82,7 @@ cd android && ./gradlew assembleRelease
 - 原生启动图 `SplashScreen.hideAsync()` 在进入界面后立即收起，并有 3.5 秒兜底定时器：就算初始化卡住也会强制收起启动图，露出应用内界面。
 - 读取已保存地址（AsyncStorage）最多等 2.2 秒，超时也直接进入地址页，不会因为存储异常卡在开屏。
 - `AppErrorBoundary`：界面渲染抛错时显示兜底页（「重新加载」或「清除地址并重新填写」），不会只剩 logo。
-- WebView 超过 20 秒还没加载完会自动弹出错误层，提供「重试 / 更换地址」。
+- WebView 只在真正加载失败（`onError` / 服务器 HTTP 5xx）时弹出错误层提供「重试 / 更换地址」；**20 秒加载超时提示已移除**（页面已经打开但资源未全部结束时它会误弹，挡在画布上）。
 - 注意：这些保险都在 JS 里生效；如果安装的是**不带 JS bundle 的 debug 包**（如旧 `app-debug.apk`），JavaScript 根本不会执行，所以必须用 release 产物 `app-release.apk`。
 
 ### 备用隧道（Cloudflare 临时隧道被限流时）

@@ -343,7 +343,6 @@ function MainApp() {
   const [loadError, setLoadError] = useState('');
   const webRef = useRef(null);
   const canGoBackRef = useRef(false);
-  const loadTimerRef = useRef(null);
 
   useEffect(() => {
     let alive = true;
@@ -482,25 +481,6 @@ function MainApp() {
     [baseUrl, origin]
   );
 
-  const clearLoadTimer = useCallback(() => {
-    if (loadTimerRef.current) {
-      clearTimeout(loadTimerRef.current);
-      loadTimerRef.current = null;
-    }
-  }, []);
-
-  // WebView 加载超时保险：超过 20 秒仍没加载完就弹出重试 / 更换地址，避免一直白屏或停在启动图
-  const armLoadTimer = useCallback(() => {
-    clearLoadTimer();
-    loadTimerRef.current = setTimeout(() => {
-      loadTimerRef.current = null;
-      setLoading(false);
-      setLoadError('页面打开超时了（大约 20 秒还没加载完）。请检查网络或地址，也可以直接更换地址。');
-    }, 20000);
-  }, [clearLoadTimer]);
-
-  useEffect(() => () => clearLoadTimer(), [clearLoadTimer]);
-
   const reload = useCallback(() => {
     setLoadError('');
     setLoading(true);
@@ -581,16 +561,12 @@ function MainApp() {
           onLoadStart={() => {
             setLoading(true);
             setLoadError('');
-            armLoadTimer();
           }}
           onLoadEnd={() => {
             setLoading(false);
-            clearLoadTimer();
-            setLoadError((prev) => (prev && prev.startsWith('页面打开超时') ? '' : prev));
           }}
           onError={(event) => {
             setLoading(false);
-            clearLoadTimer();
             const desc = event && event.nativeEvent ? event.nativeEvent.description : '';
             setLoadError(desc || '打不开这个地址');
           }}
@@ -598,7 +574,6 @@ function MainApp() {
             const code = event && event.nativeEvent ? event.nativeEvent.statusCode : 0;
             if (code >= 500) {
               setLoading(false);
-              clearLoadTimer();
               setLoadError(`服务器返回 HTTP ${code}`);
             }
           }}

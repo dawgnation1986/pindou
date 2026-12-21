@@ -22,6 +22,12 @@
 | 安卓 App | `mobile/`（React Native + Expo WebView 壳，包名 `com.douzhipu.pindou`，已装依赖并验证打包；未真机实测）；地址页支持**随时更换地址**（右上角「更换地址」）、`/api/health` 连接测试（失败可「仍然打开」）、最近 6 个历史地址芯片；未写协议时内网地址自动补 `http://`、其它域名补 `https://`；局域网访问用 `bin\start-web-lan.bat` + `bin\start-collab-lan.bat`，外网测试用根目录 `start-tunnel.bat`；**GitHub Actions** 工作流 `.github/workflows/android-apk.yml`（Node 22 + JDK 17 → `npm ci` → `expo prebuild --platform android --no-install` → `gradlew assembleRelease` → 校验内嵌 JS bundle → 上传），push `mobile/**` 自动触发或 Actions 页手动 Run workflow，Artifact `pindou-android-release-apk` 含 `app-release.apk`（release 构建，**内嵌 Hermes JS，装到手机可直接打开**；签名用 Expo 模板默认 `debug.keystore`，仅适合测试；30 天过期。旧 `assembleDebug` 的 `pindou-android-debug-apk` 因不内嵌 JS 只停在启动图，已弃用）。run #6（`4f291e1`）产物已验证（含 1,316,828 字节 `assets/index.android.bundle`），本机另存一份 `mobile/dist/pindou-android-release.apk`（68,543,200 字节，已 gitignore） |
 | 体验账号 | `demo / pindou123`（管理员）；`xiaoman`、`ali`、`lulu` 密码同为 `pindou123`；`rain` 密码由本人设置 |
 
+**第十五轮修订摘要（2026-12-21，App 移除 20 秒加载超时）**
+
+- **问题**：安卓 App 用 SSH 隧道等较慢地址时，页面其实已经打开并能操作，但 WebView 的 20 秒加载计时器（`loadTimerRef / armLoadTimer() / clearLoadTimer()`）仍会到期，弹出「连不上豆纸铺 · 页面打开超时了（大约 20 秒还没加载完）」整屏错误层盖住画布。
+- **改动（`mobile/App.js`）**：删除 `loadTimerRef`、`clearLoadTimer()`、`armLoadTimer()` 及卸载清理 effect；`onLoadStart` 只 `setLoading(true); setLoadError('')`，`onLoadEnd` 只 `setLoading(false)`；`onError` / `onHttpError(>=500)` 不再清计时器，仍按原逻辑显示真正失败的错误层（重试 / 更换地址）；开屏 3.5 秒兜底、存储 2.2 秒兜底与 `AppErrorBoundary` 保持不变。
+- **验证**：`@babel/parser`（plugins `jsx`）解析 `mobile/App.js` 通过；文件内已无 `loadTimer/armLoadTimer/clearLoadTimer` 与 20 秒文案。推送 `mobile/**` 会触发 GitHub Actions 重新构建 release APK，需在 Actions 下载新 Artifact 安装后生效。
+
 **第十四轮修订摘要（2026-12-20 晚，导出当前拼好的进度）**
 
 1. **预览成品与导出一致**：画布「预览成品」开关之前对导出无效（导出永远给完整设计）。现在 PNG 导出弹窗新增「导出内容」：**当前拼好的进度** / **完整成品**，默认跟随「预览成品」开关（开着导完整成品，关着导当前拼好的进度），也可在弹窗手动切换；选「色号图纸」时始终导完整图纸。
