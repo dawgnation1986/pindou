@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 /**
  * PHP 内置服务器的前端控制器：
- * - /api/*        → REST 接口
- * - /media/cover/* → 图纸封面
+ * - /api/*、/api.php/*        → REST 接口
+ * - /media.php/*、/media/*    → 图纸封面与头像
  * - 存在的静态文件 → 直接交给内置服务器
  * - 其余路径       → SPA 入口 index.html
  */
@@ -29,20 +29,14 @@ if (
     exit;
 }
 
-if (str_starts_with($path, '/api/')) {
+if (str_starts_with($path, '/api/') || str_starts_with($path, '/api.php/') || $path === '/api.php') {
     require __DIR__ . '/api.php';
     exit;
 }
 
-if (preg_match('#^/media/cover/([a-f0-9]{16,64})\.png$#', $path, $m)) {
+if (str_starts_with($path, '/media.php/') || preg_match('#^/media/(cover|avatar)/#', $path)) {
     require dirname(__DIR__) . '/bootstrap.php';
-    Pindou\CoverService::serve($m[1]);
-    exit;
-}
-
-if (preg_match('#^/media/avatar/(\d+)/([a-f0-9]{16})\.png$#', $path, $m)) {
-    require dirname(__DIR__) . '/bootstrap.php';
-    Pindou\AvatarService::serve((int) $m[1], $m[2]);
+    Pindou\Media::servePath(preg_replace('#^/media\.php(?=/|$)#', '/media', $path) ?? $path);
     exit;
 }
 

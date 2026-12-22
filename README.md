@@ -62,6 +62,17 @@ D:\Pdou\start-tunnel.bat
 
 > 老版本数据库升级：若已有账号但没有 `installed.lock`，首次请求会自动补写锁并保留原数据；已安装的站点再访问 `/install` 只显示「已安装」状态页。
 
+### 部署到云服务器（宝塔 Nginx，无需 rewrite）
+
+线上实例 `https://pd.miyuku.dpdns.org` 采用「站点根直出 + PHP PATH_INFO」方式，**不改 Nginx 配置**也能跑：
+
+- 站点根目录：`index.html`、`assets/`、`api.php`、`media.php`、`404.html`；
+- 应用本体（`bootstrap.php`、`config.php`、`src/`、`storage/`）放在站点根下的 `p.php/` 目录——目录名以 `.php` 结尾，Nginx 会把 `/p.php/...` 当 PHP 处理并 404，数据库与源码因此不能作为静态文件下载；
+- 根 `api.php` / `media.php` 只负责 `require __DIR__.'/p.php/bootstrap.php'`，再调用 `Pindou\Api::handle()` / `Pindou\Media::serve()`；前端接口根为 `/api.php`，封面 / 头像地址为 `/media.php/cover/...`、`/media.php/avatar/...`；
+- 没有 SPA rewrite 时，`404.html` 把非资源的 404 路径编码进 `?__r=` 跳回首页，`app.js` 启动时还原真实路由（状态码仍是 404，功能不受影响；要 200 可在面板加 `try_files $uri $uri/ /index.html` 或直接 `try_files $uri $uri/ /router.php?$query_string`）；
+- 服务器未运行常驻 WebSocket 进程时，画室按设计自动降级为 1.4 秒轮询；以后配置 `/ws` 反代并启动 `bin/collab-server.php` 即可自动升级；
+- 域名走 Cloudflare 时，Origin 强制 HTTPS 必须配合 SSL/TLS 加密模式 **完全（Full）**，否则 Flexible 模式会产生「https 301 到自身」的循环。
+
 ### 多实例 / 隔离测试（环境变量）
 
 `config.php` 支持环境变量，可在同一台机器上跑互不污染的实例：

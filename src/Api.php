@@ -9,6 +9,11 @@ final class Api
     {
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+        // 兼容 /api.php/xxx 形式：部分 Nginx/虚拟主机部署不配置 rewrite 时，
+        // 前端把接口根地址改为 /api.php，通过 PATH_INFO 传入具体路由。
+        if (str_starts_with($path, '/api.php')) {
+            $path = '/api' . substr($path, strlen('/api.php'));
+        }
         $path = '/' . trim($path, '/');
         $input = in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) ? Http::body() : [];
 

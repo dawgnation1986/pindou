@@ -21,9 +21,28 @@ const defaultTitle = () => `${state.config?.site_name || '豆纸铺'} · ${state
 const app = document.getElementById('app');
 const routeBar = document.getElementById('route-bar');
 
+/**
+ * 首次进入的站内路由：
+ * 当服务器没有配置 SPA 回退（例如 Nginx 直接返回 404.html）时，
+ * 404 页面会把原地址编码进 ?__r= 参数再回到首页，这里把它还原成真实路径。
+ */
+function resolveInitialRoute() {
+  try {
+    const u = new URL(location.href);
+    const r = u.searchParams.get('__r');
+    if (r && r.startsWith('/') && !r.startsWith('//')) {
+      history.replaceState({}, '', r);
+      return r;
+    }
+  } catch (err) {
+    /* 忽略：按当前地址渲染 */
+  }
+  return location.pathname + location.search + location.hash;
+}
+
 let currentCleanup = null;
 let navSeq = 0;
-let currentPath = location.pathname + location.search + location.hash;
+let currentPath = resolveInitialRoute();
 
 function startProgress() {
   if (!routeBar) return;
@@ -263,7 +282,7 @@ function shouldHandleLink(a, e) {
     return false;
   }
   if (url.origin !== location.origin) return false;
-  if (/^\/(api|media)\//.test(url.pathname)) return false;
+  if (/^\/(api|media)(\.php)?\//.test(url.pathname)) return false;
   return true;
 }
 
@@ -307,7 +326,7 @@ async function boot() {
     /* 忽略外观同步失败 */
   }
   if (loading) loading.remove();
-  render(location.pathname + location.search + location.hash, false);
+  render(currentPath, false);
 }
 
 /* 登录 / 退出后同步一次外观 */

@@ -395,7 +395,7 @@ final class SocialService
             $card = [
                 'id' => (int) $p['id'],
                 'title' => (string) $p['title'],
-                'cover' => '/media/cover/' . $p['cover_name'] . '.png?v=' . (int) $p['revision'] . '-' . (int) $p['updated_at'],
+                'cover' => '/media.php/cover/' . $p['cover_name'] . '.png?v=' . (int) $p['revision'] . '-' . (int) $p['updated_at'],
                 'width' => (int) $p['width'],
                 'height' => (int) $p['height'],
                 'beads' => (int) $p['beads'],

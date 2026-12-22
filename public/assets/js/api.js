@@ -22,7 +22,7 @@ export async function api(path, options = {}) {
   }
   let res;
   try {
-    res = await fetch('/api' + path, opts);
+    res = await fetch('/api.php' + path, opts);
   } catch (err) {
     if (err && err.name === 'AbortError') throw err;
     throw new ApiError('网络好像开小差了，检查一下服务是否还开着', 0, 'network_error');

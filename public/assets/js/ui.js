@@ -196,7 +196,7 @@ export function avatar(user, size = 'md') {
   const u = user || {};
   const color = /^#[0-9a-fA-F]{6}$/.test(u.avatar_color || '') ? u.avatar_color : '#D98E5F';
   const emoji = u.avatar_emoji || '🙂';
-  const pic = typeof u.avatar_url === 'string' && /^\/media\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(u.avatar_url) ? u.avatar_url : '';
+  const pic = typeof u.avatar_url === 'string' && /^\/media(?:\.php)?\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(u.avatar_url) ? u.avatar_url : '';
   if (pic) {
     return `<span class="avatar avatar-${size} avatar-img" style="background:${esc(color)}" aria-hidden="true"><img src="${esc(pic)}" alt="" loading="lazy" draggable="false"></span>`;
   }
@@ -207,7 +207,7 @@ export function avatar(user, size = 'md') {
 export function miniAvatar(owner) {
   const o = owner || {};
   const color = /^#[0-9a-fA-F]{6}$/.test(o.avatar_color || '') ? o.avatar_color : '#D98E5F';
-  const pic = typeof o.avatar_url === 'string' && /^\/media\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(o.avatar_url) ? o.avatar_url : '';
+  const pic = typeof o.avatar_url === 'string' && /^\/media(?:\.php)?\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(o.avatar_url) ? o.avatar_url : '';
   if (pic) {
     return `<span class="mini-avatar has-img" style="background:${esc(color)}"><img src="${esc(pic)}" alt="" loading="lazy" draggable="false"></span>`;
   }

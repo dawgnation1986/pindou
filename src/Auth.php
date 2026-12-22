@@ -293,7 +293,7 @@ final class Auth
         if ($id <= 0 || !preg_match('/^[a-f0-9]{16}$/', $token)) {
             return null;
         }
-        return '/media/avatar/' . $id . '/' . $token . '.png';
+        return '/media.php/avatar/' . $id . '/' . $token . '.png';
     }
 
     public static function payload(array $user): array

@@ -5,7 +5,7 @@ namespace Pindou;
 
 /**
  * 用户头像图片：上传后用 GD 居中裁成正方形并缩放到 256×256 PNG，
- * 存放在 storage/users/{用户名}_{id}_{注册时间}/avatars/{token}.png，对外通过 /media/avatar/{id}/{token}.png 访问（只暴露令牌白名单，不暴露目录）。
+ * 存放在 storage/users/{用户名}_{id}_{注册时间}/avatars/{token}.png，对外通过 /media.php/avatar/{id}/{token}.png 访问（只暴露令牌白名单，不暴露目录）。
  */
 final class AvatarService
 {
@@ -60,7 +60,7 @@ final class AvatarService
 
         Db::run('UPDATE users SET avatar_image = ? WHERE id = ?', [$token, $userId]);
         self::deleteFiles($userId, $token);
-        return ['avatar_image' => $token, 'avatar_url' => '/media/avatar/' . $userId . '/' . $token . '.png'];
+        return ['avatar_image' => $token, 'avatar_url' => '/media.php/avatar/' . $userId . '/' . $token . '.png'];
     }
 
     public static function clear(int $userId): void

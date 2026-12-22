@@ -380,7 +380,7 @@ final class PatternService
             // 作弊补全标记：用过一键完成后永久为 true，纯手工成就随之锁定
             'auto_filled' => (int) ($p['auto_filled'] ?? 0) === 1,
             'auto_fill_at' => (int) ($p['auto_fill_at'] ?? 0),
-            'cover' => '/media/cover/' . $p['cover_name'] . '.png?v=' . (int) $p['revision'] . '-' . (int) $p['updated_at'],
+            'cover' => '/media.php/cover/' . $p['cover_name'] . '.png?v=' . (int) $p['revision'] . '-' . (int) $p['updated_at'],
             'created_at' => (int) $p['created_at'],
             'updated_at' => (int) $p['updated_at'],
             'published_at' => $p['published_at'] !== null ? (int) $p['published_at'] : null,
@@ -782,7 +782,7 @@ final class PatternService
                 'display_name' => $row['owner_name'],
                 'avatar_color' => $row['owner_color'],
                 'avatar_emoji' => $row['owner_emoji'],
-                'avatar_url' => preg_match('/^[a-f0-9]{16}$/', $ownerToken) ? '/media/avatar/' . (int) $row['user_id'] . '/' . $ownerToken . '.png' : null,
+                'avatar_url' => preg_match('/^[a-f0-9]{16}$/', $ownerToken) ? '/media.php/avatar/' . (int) $row['user_id'] . '/' . $ownerToken . '.png' : null,
             ];
             $items[] = self::summary($row, false, $owner, $liked);
         }
@@ -1456,7 +1456,7 @@ final class PatternService
     private static function cleanAvatar(string $avatar): string
     {
         $avatar = trim($avatar);
-        return preg_match('#^/media/avatar/\d+/[a-f0-9]{16}\.png$#', $avatar) ? $avatar : '';
+        return preg_match('#^/media(?:\.php)?/avatar/\d+/[a-f0-9]{16}\.png$#', $avatar) ? $avatar : '';
     }
 
     /* ---------------------------------------------------------------------

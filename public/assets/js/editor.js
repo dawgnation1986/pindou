@@ -157,7 +157,7 @@ function clientIdFor(patternId) {
 
 /** 只接受本站头像地址，避免把任意 URL 塞进 <img> */
 function safeAvatar(url) {
-  return typeof url === 'string' && /^\/media\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(url) ? url : '';
+  return typeof url === 'string' && /^\/media(?:\.php)?\/avatar\/\d+\/[a-f0-9]{16}\.png$/.test(url) ? url : '';
 }
 
 /** 样式预览用：从调色板里挑 8 个最鲜明的颜色 */
@@ -3098,7 +3098,7 @@ export async function renderEditor(root, ctx, rawId, query) {
         }
       }
     };
-    if (pending.size) post(`/api/patterns/${id}/ops`, opsPayload([...pending.entries()], randomId(24)));
+    if (pending.size) post(`/api.php/patterns/${id}/ops`, opsPayload([...pending.entries()], randomId(24)));
     if (pendingMarks.size || pendingTints.size) {
       const set = [];
       const clear = [];
@@ -3110,7 +3110,7 @@ export async function renderEditor(root, ctx, rawId, query) {
       pendingTints.forEach((v, i) => {
         colors[i] = v;
       });
-      post(`/api/patterns/${id}/progress`, { set, clear, colors, ...authBody() });
+      post(`/api.php/patterns/${id}/progress`, { set, clear, colors, ...authBody() });
     }
   }
 
@@ -4661,7 +4661,7 @@ export async function renderEditor(root, ctx, rawId, query) {
     if (!identity) return;
     if (leave) {
       try {
-        fetch(`/api/patterns/${id}/presence-leave`, {
+        fetch(`/api.php/patterns/${id}/presence-leave`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Pindou-Api': '1' },
           body: JSON.stringify(authBody()),
